@@ -1,0 +1,239 @@
+//! Virtualized grid of cover cards: only the rows intersecting the viewport
+//! (plus a small buffer) are built, the rest is replaced by spacers.
+
+use crate::app::Message;
+use crate::theme;
+use iced::widget::{
+    Space, button, column, container, hover, image, responsive, row, scrollable, stack, text,
+};
+use iced::{Alignment, ContentFit, Element, Length, Padding};
+use std::path::PathBuf;
+
+pub const GRID_ID: &str = "cover-grid";
+pub const SPACING: f32 = 14.0;
+pub const PADDING: f32 = 20.0;
+/// Space under the cover: two lines of title + one line of subtitle.
+pub const TEXT_HEIGHT: f32 = 58.0;
+pub const CARD_PADDING: f32 = 6.0;
+const BUFFER_ROWS: usize = 2;
+
+/// Everything needed to draw one card.
+#[derive(Debug, Clone)]
+pub struct Card {
+    pub title: String,
+    pub subtitle: Option<String>,
+    pub cover: Option<PathBuf>,
+    pub badge: Option<String>,
+    /// Fraction read (series) — drawn as a bar under the cover.
+    pub progress: Option<f32>,
+    pub read: bool,
+    pub on_press: Message,
+    /// Quick "open in reader" action shown on hover (books only).
+    pub on_open: Option<Message>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Window {
+    pub columns: usize,
+    pub row_height: f32,
+    pub first_row: usize,
+    /// Exclusive.
+    pub last_row: usize,
+    pub top_space: f32,
+    pub bottom_space: f32,
+}
+
+pub fn card_height(card_width: f32) -> f32 {
+    card_width * 1.5 + TEXT_HEIGHT + CARD_PADDING * 2.0
+}
+
+/// Compute which rows are visible for a viewport of `size` scrolled at `scroll_y`.
+pub fn window(width: f32, height: f32, card_width: f32, count: usize, scroll_y: f32) -> Window {
+    let outer = card_width + CARD_PADDING * 2.0;
+    let usable = (width - PADDING * 2.0).max(outer);
+    let columns = (((usable + SPACING) / (outer + SPACING)).floor() as usize).max(1);
+    let rows = count.div_ceil(columns);
+    let row_height = card_height(card_width) + SPACING;
+    let scroll = (scroll_y - PADDING).max(0.0);
+    let first_row = ((scroll / row_height).floor() as usize)
+        .saturating_sub(BUFFER_ROWS)
+        .min(rows);
+    let last_row = (((scroll + height) / row_height).ceil() as usize + BUFFER_ROWS).min(rows);
+    Window {
+        columns,
+        row_height,
+        first_row,
+        last_row,
+        top_space: first_row as f32 * row_height,
+        bottom_space: (rows - last_row) as f32 * row_height,
+    }
+}
+
+fn cover<'a>(card: &'a Card, width: f32) -> Element<'a, Message> {
+    let height = width * 1.5;
+    let base: Element<'a, Message> = match &card.cover {
+        Some(path) => image(image::Handle::from_path(path))
+            .width(width)
+            .height(height)
+            .content_fit(ContentFit::Cover)
+            .border_radius(6.0)
+            .into(),
+        None => container(text(initials(&card.title)).size(width / 4.0))
+            .center(Length::Fill)
+            .width(width)
+            .height(height)
+            .style(theme::placeholder_cover)
+            .into(),
+    };
+
+    let mut layers = stack![base].width(width).height(height);
+    let mut top = row![].padding(6).width(Length::Fill);
+    if let Some(badge) = &card.badge {
+        top = top.push(
+            container(text(badge).size(11))
+                .padding([2, 6])
+                .style(theme::badge),
+        );
+    }
+    top = top.push(Space::new().width(Length::Fill));
+    if card.read {
+        top = top.push(
+            container(text("✓").size(11))
+                .padding([1, 6])
+                .style(theme::read_badge),
+        );
+    }
+    layers = layers.push(top);
+    if let Some(p) = card.progress.filter(|p| *p > 0.0) {
+        let bar = row![
+            container(Space::new())
+                .width(Length::FillPortion((p * 100.0) as u16))
+                .height(4)
+                .style(theme::progress_fill),
+            container(Space::new())
+                .width(Length::FillPortion(((1.0 - p) * 100.0) as u16))
+                .height(4)
+                .style(theme::progress_track),
+        ];
+        layers = layers.push(column![Space::new().height(Length::Fill), bar]);
+    }
+    let layers: Element<'a, Message> = layers.into();
+
+    match &card.on_open {
+        Some(open) => hover(
+            layers,
+            container(
+                button(text("▶  Read").size(13))
+                    .on_press(open.clone())
+                    .padding([6, 14])
+                    .style(theme::primary),
+            )
+            .center(Length::Fill),
+        ),
+        None => layers,
+    }
+}
+
+fn initials(title: &str) -> String {
+    title
+        .split_whitespace()
+        .filter_map(|w| w.chars().next())
+        .take(2)
+        .collect::<String>()
+        .to_uppercase()
+}
+
+pub fn card_view<'a>(card: &'a Card, width: f32) -> Element<'a, Message> {
+    let mut info = column![container(text(&card.title).size(13)).height(34).clip(true)].spacing(2);
+    if let Some(sub) = &card.subtitle {
+        info = info.push(
+            container(text(sub).size(11).color(theme::MUTED))
+                .height(16)
+                .clip(true),
+        );
+    }
+    button(
+        column![
+            cover(card, width),
+            info.width(width).height(TEXT_HEIGHT - 8.0)
+        ]
+        .spacing(8),
+    )
+    .on_press(card.on_press.clone())
+    .padding(CARD_PADDING)
+    .style(theme::card)
+    .into()
+}
+
+/// The scrollable, virtualized grid.
+pub fn view<'a>(cards: &'a [Card], card_width: f32, scroll_y: f32) -> Element<'a, Message> {
+    responsive(move |size| {
+        let w = window(size.width, size.height, card_width, cards.len(), scroll_y);
+        let mut rows = column![Space::new().height(w.top_space)].spacing(0);
+        for r in w.first_row..w.last_row {
+            let start = r * w.columns;
+            let end = (start + w.columns).min(cards.len());
+            let items = cards[start..end].iter().map(|c| card_view(c, card_width));
+            rows = rows.push(
+                container(row(items).spacing(SPACING).align_y(Alignment::Start))
+                    .height(w.row_height)
+                    .padding(Padding {
+                        bottom: SPACING,
+                        ..Padding::ZERO
+                    }),
+            );
+        }
+        rows = rows.push(Space::new().height(w.bottom_space));
+        scrollable(container(rows).padding(PADDING).width(Length::Fill))
+            .id(GRID_ID)
+            .on_scroll(Message::Scrolled)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+    })
+    .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn columns_fit_available_width() {
+        let card = 150.0;
+        let outer = card + CARD_PADDING * 2.0;
+        let width = PADDING * 2.0 + 4.0 * outer + 3.0 * SPACING;
+        assert_eq!(window(width, 800.0, card, 100, 0.0).columns, 4);
+        assert_eq!(window(width - 1.0, 800.0, card, 100, 0.0).columns, 3);
+        assert_eq!(
+            window(10.0, 800.0, card, 100, 0.0).columns,
+            1,
+            "never zero columns"
+        );
+    }
+
+    #[test]
+    fn only_visible_rows_are_built() {
+        let w = window(1000.0, 600.0, 150.0, 10_000, 50_000.0);
+        assert!(w.last_row - w.first_row < 10);
+        let total_rows = 10_000usize.div_ceil(w.columns);
+        let total = w.top_space + (w.last_row - w.first_row) as f32 * w.row_height + w.bottom_space;
+        assert!(
+            (total - total_rows as f32 * w.row_height).abs() < 0.5,
+            "spacers keep the full height"
+        );
+    }
+
+    #[test]
+    fn small_collections_are_fully_built() {
+        let w = window(1000.0, 600.0, 150.0, 3, 0.0);
+        assert_eq!((w.first_row, w.last_row), (0, 1));
+        assert_eq!((w.top_space, w.bottom_space), (0.0, 0.0));
+    }
+
+    #[test]
+    fn empty_grid() {
+        let w = window(1000.0, 600.0, 150.0, 0, 0.0);
+        assert_eq!((w.first_row, w.last_row), (0, 0));
+    }
+}

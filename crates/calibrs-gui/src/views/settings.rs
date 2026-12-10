@@ -1,0 +1,172 @@
+use crate::app::{App, Message};
+use crate::theme;
+use calibrs_core::model::{Format, LibraryKind};
+use iced::widget::{
+    Space, button, column, container, pick_list, row, scrollable, text, text_input, toggler,
+};
+use iced::{Alignment, Element, Length};
+
+fn card<'a>(title: &'a str, content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+    container(column![text(title).size(17), content.into()].spacing(14))
+        .padding(18)
+        .width(Length::Fill)
+        .style(theme::panel)
+        .into()
+}
+
+fn libraries(app: &App) -> Element<'_, Message> {
+    let mut list = column![].spacing(8);
+    for lib in &app.libraries {
+        let scanning = app.scanning.get(&lib.id);
+        let status = match (scanning, lib.root_path.is_dir()) {
+            (Some(p), _) => format!("scanning {}/{}", p.done, p.total),
+            (None, false) => "folder not found".into(),
+            (None, true) => lib.kind.label().to_owned(),
+        };
+        let remove: Element<'_, Message> = if app.confirm_remove == Some(lib.id) {
+            row![
+                button(text("Confirm removal").size(13))
+                    .on_press(Message::RemoveLibrary(lib.id))
+                    .style(theme::danger),
+                button(text("Cancel").size(13))
+                    .on_press(Message::ConfirmRemove(None))
+                    .style(theme::secondary),
+            ]
+            .spacing(6)
+            .into()
+        } else {
+            button(text("Remove").size(13))
+                .on_press(Message::ConfirmRemove(Some(lib.id)))
+                .style(theme::danger)
+                .into()
+        };
+        list = list.push(
+            row![
+                column![
+                    text(&lib.name).size(15),
+                    text(lib.root_path.display().to_string())
+                        .size(12)
+                        .color(theme::MUTED),
+                ]
+                .spacing(2)
+                .width(Length::Fill),
+                text(status).size(12).color(theme::MUTED),
+                button(text("Rescan").size(13))
+                    .on_press_maybe(scanning.is_none().then_some(Message::Rescan(lib.id)))
+                    .style(theme::secondary),
+                remove,
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center),
+        );
+    }
+    if app.libraries.is_empty() {
+        list = list.push(
+            text("Add a folder containing your EPUB, CBZ, CBR or PDF files. Files stay where they are: calibrs only reads them.")
+                .size(13)
+                .color(theme::MUTED),
+        );
+    }
+
+    let form = &app.new_library;
+    let folder = form
+        .path
+        .as_ref()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|| "No folder selected".into());
+    let add = column![
+        text("Add a library").size(14),
+        row![
+            button(text("Choose folder…").size(13))
+                .on_press(Message::PickFolder)
+                .style(theme::secondary),
+            text(folder).size(13).color(theme::MUTED),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center),
+        row![
+            text_input("Name", &form.name)
+                .on_input(Message::NewLibraryName)
+                .padding(8)
+                .width(240)
+                .style(theme::input),
+            pick_list(LibraryKind::ALL, Some(form.kind), Message::NewLibraryKind).padding(8),
+            button(text("Add").size(14))
+                .on_press_maybe(form.path.is_some().then_some(Message::AddLibrary))
+                .padding([8, 18])
+                .style(theme::primary),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center),
+        text("Comics and Manga libraries group books by folder (one folder per series).")
+            .size(12)
+            .color(theme::MUTED),
+    ]
+    .spacing(10);
+
+    column![list, Space::new().height(6), add]
+        .spacing(10)
+        .into()
+}
+
+fn readers(app: &App) -> Element<'_, Message> {
+    let mut col = column![
+        text("Command used to open each format. Leave empty to use the system default application. `{}` is replaced by the file path.")
+            .size(12)
+            .color(theme::MUTED)
+    ]
+    .spacing(10);
+    for format in Format::ALL {
+        let value = app
+            .config
+            .readers
+            .get(format.as_str())
+            .map(String::as_str)
+            .unwrap_or("");
+        col = col.push(
+            row![
+                text(format.label()).width(60),
+                text_input("system default", value)
+                    .on_input(move |v| Message::ReaderChanged(*format, v))
+                    .padding(8)
+                    .style(theme::input),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center),
+        );
+    }
+    col.into()
+}
+
+pub fn view(app: &App) -> Element<'_, Message> {
+    let general = column![
+        toggler(app.config.watch)
+            .label("Rescan automatically when files change")
+            .on_toggle(Message::ToggleWatch),
+        row![
+            button(text("Rescan all libraries").size(13))
+                .on_press(Message::RescanAll)
+                .style(theme::secondary),
+        ],
+        text(format!("Database: {}", app.paths.db.display()))
+            .size(12)
+            .color(theme::MUTED),
+        text(format!("Covers cache: {}", app.paths.covers.display()))
+            .size(12)
+            .color(theme::MUTED),
+    ]
+    .spacing(12);
+
+    scrollable(
+        column![
+            card("Libraries", libraries(app)),
+            card("External readers", readers(app)),
+            card("General", general)
+        ]
+        .spacing(16)
+        .padding([0, 20])
+        .max_width(900),
+    )
+    .height(Length::Fill)
+    .into()
+}

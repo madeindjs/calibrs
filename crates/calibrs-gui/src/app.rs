@@ -1,0 +1,706 @@
+//! Application state, messages and update logic (Elm architecture).
+
+use crate::views::{self, grid::Card};
+use calibrs_core::config::{Config, Paths};
+use calibrs_core::db::BookQuery;
+use calibrs_core::model::*;
+use calibrs_core::scan::{self, ScanEvent, ScanSummary};
+use calibrs_core::{Db, launcher};
+use iced::futures::SinkExt;
+use iced::widget::operation::{self, AbsoluteOffset};
+use iced::widget::scrollable::Viewport;
+use iced::{Subscription, Task};
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::time::Duration;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Route {
+    Series(Option<Id>),
+    Books {
+        library: Option<Id>,
+        author: Option<String>,
+    },
+    Authors(Option<Id>),
+    SeriesDetail(Id),
+    BookDetail(Id),
+    Settings,
+}
+
+impl Route {
+    /// Library the route is scoped to, if any.
+    pub fn library(&self) -> Option<Id> {
+        match self {
+            Route::Series(l) | Route::Authors(l) | Route::Books { library: l, .. } => *l,
+            _ => None,
+        }
+    }
+
+    pub fn is_grid(&self) -> bool {
+        matches!(self, Route::Series(_) | Route::Books { .. })
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum Message {
+    Navigate(Route),
+    Back,
+    Scrolled(Viewport),
+    SearchChanged(String),
+    SearchDebounced(u64),
+    SortChanged(SortBy),
+    CardWidthChanged(f32),
+    CardWidthReleased,
+
+    OpenBook(Id),
+    RevealBook(Id),
+    SetReadStatus(Id, ReadStatus),
+    SetSeriesRead(Id, ReadStatus),
+
+    StartEdit,
+    EditField(EditField, String),
+    SaveEdit,
+    CancelEdit,
+
+    NewLibraryName(String),
+    NewLibraryKind(LibraryKind),
+    PickFolder,
+    FolderPicked(Option<PathBuf>),
+    AddLibrary,
+    RemoveLibrary(Id),
+    ConfirmRemove(Option<Id>),
+    Rescan(Id),
+    RescanAll,
+    Scan(Id, Result<ScanEvent, String>),
+    FsChanged(Id),
+    ReaderChanged(Format, String),
+    ToggleWatch(bool),
+
+    DismissStatus,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditField {
+    Title,
+    Authors,
+    Series,
+    Index,
+    Description,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct EditForm {
+    pub title: String,
+    pub authors: String,
+    pub series: String,
+    pub index: String,
+    pub description: String,
+}
+
+impl EditForm {
+    fn from_book(b: &Book) -> Self {
+        let fmt = |n: f32| {
+            if n.fract() == 0.0 {
+                format!("{}", n as i64)
+            } else {
+                n.to_string()
+            }
+        };
+        EditForm {
+            title: b.title.clone(),
+            authors: b.authors.join(", "),
+            series: b.series_name.clone().unwrap_or_default(),
+            index: b.series_index.map(fmt).unwrap_or_default(),
+            description: b.description.clone().unwrap_or_default(),
+        }
+    }
+
+    fn to_edit(&self) -> BookEdit {
+        BookEdit {
+            title: self.title.trim().to_owned(),
+            authors: self
+                .authors
+                .split([',', ';'])
+                .map(|a| a.trim().to_owned())
+                .filter(|a| !a.is_empty())
+                .collect(),
+            series: Some(self.series.trim().to_owned()).filter(|s| !s.is_empty()),
+            series_index: self.index.trim().replace(',', ".").parse().ok(),
+            description: Some(self.description.trim().to_owned()).filter(|d| !d.is_empty()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct NewLibrary {
+    pub name: String,
+    pub path: Option<PathBuf>,
+    pub kind: LibraryKind,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ScanProgress {
+    pub done: usize,
+    pub total: usize,
+}
+
+pub struct App {
+    pub paths: Paths,
+    pub config: Config,
+    pub db: Result<Db, String>,
+    pub libraries: Vec<Library>,
+    pub route: Route,
+    history: Vec<Route>,
+
+    pub search: String,
+    search_generation: u64,
+    pub sort: SortBy,
+    pub scroll_y: f32,
+
+    pub cards: Vec<Card>,
+    pub authors: Vec<(String, i64)>,
+    pub series: Option<Series>,
+    pub series_books: Vec<Card>,
+    pub book: Option<Book>,
+    pub edit: Option<EditForm>,
+
+    pub new_library: NewLibrary,
+    pub confirm_remove: Option<Id>,
+    pub scanning: HashMap<Id, ScanProgress>,
+    pending_rescan: HashSet<Id>,
+    pub status: Option<String>,
+}
+
+impl App {
+    pub fn new() -> (Self, Task<Message>) {
+        let (paths, config, db) = match Paths::detect() {
+            Ok(paths) => {
+                let config = Config::load(&paths.config).unwrap_or_else(|e| {
+                    tracing::warn!("invalid config, using defaults: {e}");
+                    Config::default()
+                });
+                let db = Db::open(&paths.db).map_err(|e| e.to_string());
+                (paths, config, db)
+            }
+            Err(e) => (
+                Paths::in_dir(&std::env::temp_dir().join("calibrs")),
+                Config::default(),
+                Err(e.to_string()),
+            ),
+        };
+        let mut app = App {
+            paths,
+            config,
+            db,
+            libraries: Vec::new(),
+            route: Route::Series(None),
+            history: Vec::new(),
+            search: String::new(),
+            search_generation: 0,
+            sort: SortBy::Title,
+            scroll_y: 0.0,
+            cards: Vec::new(),
+            authors: Vec::new(),
+            series: None,
+            series_books: Vec::new(),
+            book: None,
+            edit: None,
+            new_library: NewLibrary::default(),
+            confirm_remove: None,
+            scanning: HashMap::new(),
+            pending_rescan: HashSet::new(),
+            status: None,
+        };
+        app.reload_libraries();
+        if app.libraries.is_empty() && app.db.is_ok() {
+            app.route = Route::Settings;
+        }
+        app.reload();
+        // Pick up changes made while the app was closed.
+        let ids: Vec<Id> = app.libraries.iter().map(|l| l.id).collect();
+        let tasks = ids.into_iter().map(|id| app.start_scan(id));
+        let task = Task::batch(tasks.collect::<Vec<_>>());
+        (app, task)
+    }
+
+    pub fn title(&self) -> String {
+        match &self.route {
+            Route::SeriesDetail(_) => self
+                .series
+                .as_ref()
+                .map(|s| format!("{} — calibrs", s.name)),
+            Route::BookDetail(_) => self.book.as_ref().map(|b| format!("{} — calibrs", b.title)),
+            _ => None,
+        }
+        .unwrap_or_else(|| "calibrs".into())
+    }
+
+    pub fn library_name(&self, id: Id) -> Option<&str> {
+        self.libraries
+            .iter()
+            .find(|l| l.id == id)
+            .map(|l| l.name.as_str())
+    }
+
+    fn report<T>(&mut self, r: calibrs_core::Result<T>) -> Option<T> {
+        match r {
+            Ok(v) => Some(v),
+            Err(e) => {
+                tracing::error!("{e}");
+                self.status = Some(format!("Error: {e}"));
+                None
+            }
+        }
+    }
+
+    fn reload_libraries(&mut self) {
+        if let Ok(db) = &self.db {
+            let r = db.libraries();
+            if let Some(libs) = self.report(r) {
+                self.libraries = libs;
+            }
+        }
+    }
+
+    /// Reload the data shown by the current route.
+    fn reload(&mut self) {
+        let Ok(db) = &self.db else { return };
+        let search = Some(self.search.trim().to_owned()).filter(|s| !s.is_empty());
+        let result: calibrs_core::Result<()> = (|| {
+            match &self.route {
+                Route::Series(library) => {
+                    let series = db.series_list(*library, search.as_deref(), self.sort)?;
+                    self.cards = series.into_iter().map(series_card).collect();
+                }
+                Route::Books { library, author } => {
+                    let q = BookQuery {
+                        library_id: *library,
+                        author: author.clone(),
+                        search,
+                        sort: self.sort,
+                        ..Default::default()
+                    };
+                    self.cards = db.books(&q)?.into_iter().map(book_card).collect();
+                }
+                Route::Authors(library) => self.authors = db.authors(*library)?,
+                Route::SeriesDetail(id) => {
+                    self.series = Some(db.series(*id)?);
+                    let q = BookQuery {
+                        series_id: Some(*id),
+                        ..Default::default()
+                    };
+                    self.series_books = db.books(&q)?.into_iter().map(book_card).collect();
+                }
+                Route::BookDetail(id) => self.book = Some(db.book(*id)?),
+                Route::Settings => {}
+            }
+            Ok(())
+        })();
+        if let Err(calibrs_core::Error::NotFound) = result {
+            // The item disappeared (rescan, edit): go back to a safe place.
+            self.route = Route::Series(None);
+            self.reload();
+        } else {
+            self.report(result);
+        }
+    }
+
+    fn navigate(&mut self, route: Route) -> Task<Message> {
+        if route != self.route {
+            self.history.push(std::mem::replace(&mut self.route, route));
+        }
+        self.edit = None;
+        self.confirm_remove = None;
+        self.scroll_y = 0.0;
+        self.reload();
+        operation::scroll_to(views::grid::GRID_ID, AbsoluteOffset { x: 0.0, y: 0.0 })
+    }
+
+    fn save_config(&mut self) {
+        let r = self.config.save(&self.paths.config);
+        self.report(r);
+    }
+
+    fn start_scan(&mut self, library_id: Id) -> Task<Message> {
+        if self.scanning.contains_key(&library_id) {
+            self.pending_rescan.insert(library_id);
+            return Task::none();
+        }
+        let Some(library) = self.libraries.iter().find(|l| l.id == library_id).cloned() else {
+            return Task::none();
+        };
+        self.scanning.insert(library_id, ScanProgress::default());
+        let db_path = self.paths.db.clone();
+        let covers = self.paths.covers.clone();
+        let stream = iced::stream::channel(100, async move |mut output| {
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            std::thread::spawn(move || {
+                let result = Db::open(&db_path).and_then(|db| {
+                    scan::scan_library(&db, &library, &covers, |e| drop(tx.send(Ok(e))))
+                });
+                if let Err(e) = result {
+                    let _ = tx.send(Err(e.to_string()));
+                }
+            });
+            while let Some(event) = rx.recv().await {
+                if output.send(event).await.is_err() {
+                    break;
+                }
+            }
+        });
+        Task::run(stream, move |e| Message::Scan(library_id, e))
+    }
+
+    fn scan_finished(&mut self, library_id: Id, summary: Option<ScanSummary>) -> Task<Message> {
+        self.scanning.remove(&library_id);
+        self.reload_libraries();
+        let name = self
+            .library_name(library_id)
+            .unwrap_or("library")
+            .to_owned();
+        if let Some(s) = summary {
+            if s.offline {
+                self.status = Some(format!("{name}: folder not reachable, library kept as is"));
+            } else if s.added + s.updated + s.removed > 0 || !s.failed.is_empty() {
+                let mut msg = format!(
+                    "{name}: {} added, {} updated, {} removed",
+                    s.added, s.updated, s.removed
+                );
+                if !s.failed.is_empty() {
+                    msg.push_str(&format!(", {} unreadable", s.failed.len()));
+                    for (path, err) in &s.failed {
+                        tracing::warn!("{}: {err}", path.display());
+                    }
+                }
+                self.status = Some(msg);
+            }
+        }
+        self.reload();
+        if self.pending_rescan.remove(&library_id) {
+            self.start_scan(library_id)
+        } else {
+            Task::none()
+        }
+    }
+
+    pub fn update(&mut self, message: Message) -> Task<Message> {
+        match message {
+            Message::Navigate(route) => return self.navigate(route),
+            Message::Back => {
+                if let Some(route) = self.history.pop() {
+                    self.route = route;
+                    self.edit = None;
+                    self.reload();
+                }
+            }
+            Message::Scrolled(viewport) => self.scroll_y = viewport.absolute_offset().y,
+            Message::SearchChanged(s) => {
+                self.search = s;
+                self.search_generation += 1;
+                let generation = self.search_generation;
+                if !self.route.is_grid() {
+                    let library = self.route.library();
+                    self.history.push(std::mem::replace(
+                        &mut self.route,
+                        Route::Books {
+                            library,
+                            author: None,
+                        },
+                    ));
+                }
+                return Task::perform(tokio::time::sleep(Duration::from_millis(150)), move |_| {
+                    Message::SearchDebounced(generation)
+                });
+            }
+            Message::SearchDebounced(generation) => {
+                if generation == self.search_generation {
+                    self.reload();
+                    return operation::scroll_to(
+                        views::grid::GRID_ID,
+                        AbsoluteOffset { x: 0.0, y: 0.0 },
+                    );
+                }
+            }
+            Message::SortChanged(sort) => {
+                self.sort = sort;
+                self.reload();
+            }
+            Message::CardWidthChanged(w) => self.config.card_width = w,
+            Message::CardWidthReleased => self.save_config(),
+
+            Message::OpenBook(id) => {
+                if let Ok(db) = &self.db {
+                    let r = db.book(id).and_then(|b| {
+                        launcher::open_book(&b.path, &self.config)?;
+                        if b.read_status == ReadStatus::Unread {
+                            db.set_read_status(id, ReadStatus::Reading)?;
+                        }
+                        Ok(())
+                    });
+                    self.report(r);
+                    self.reload();
+                }
+            }
+            Message::RevealBook(id) => {
+                if let Ok(db) = &self.db {
+                    let r = db.book(id).and_then(|b| launcher::reveal(&b.path));
+                    self.report(r);
+                }
+            }
+            Message::SetReadStatus(id, status) => {
+                if let Ok(db) = &self.db {
+                    let r = db.set_read_status(id, status);
+                    self.report(r);
+                    self.reload();
+                }
+            }
+            Message::SetSeriesRead(id, status) => {
+                if let Ok(db) = &self.db {
+                    let r = db.set_series_read_status(id, status);
+                    self.report(r);
+                    self.reload();
+                }
+            }
+
+            Message::StartEdit => self.edit = self.book.as_ref().map(EditForm::from_book),
+            Message::EditField(field, value) => {
+                if let Some(form) = &mut self.edit {
+                    let target = match field {
+                        EditField::Title => &mut form.title,
+                        EditField::Authors => &mut form.authors,
+                        EditField::Series => &mut form.series,
+                        EditField::Index => &mut form.index,
+                        EditField::Description => &mut form.description,
+                    };
+                    *target = value;
+                }
+            }
+            Message::SaveEdit => {
+                if let (Ok(db), Some(form), Some(book)) = (&self.db, &self.edit, &self.book) {
+                    if form.title.trim().is_empty() {
+                        self.status = Some("The title cannot be empty".into());
+                        return Task::none();
+                    }
+                    let r = db.edit_book(book.id, &form.to_edit());
+                    if self.report(r).is_some() {
+                        self.edit = None;
+                        self.reload();
+                    }
+                }
+            }
+            Message::CancelEdit => self.edit = None,
+
+            Message::NewLibraryName(name) => self.new_library.name = name,
+            Message::NewLibraryKind(kind) => self.new_library.kind = kind,
+            Message::PickFolder => {
+                return Task::perform(
+                    async {
+                        rfd::AsyncFileDialog::new()
+                            .set_title("Choose a library folder")
+                            .pick_folder()
+                            .await
+                            .map(|h| h.path().to_path_buf())
+                    },
+                    Message::FolderPicked,
+                );
+            }
+            Message::FolderPicked(path) => {
+                if let Some(path) = path {
+                    if self.new_library.name.trim().is_empty() {
+                        self.new_library.name = path
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default();
+                    }
+                    self.new_library.path = Some(path);
+                }
+            }
+            Message::AddLibrary => {
+                let form = std::mem::take(&mut self.new_library);
+                if let (Ok(db), Some(path)) = (&self.db, &form.path) {
+                    let name = if form.name.trim().is_empty() {
+                        "Library"
+                    } else {
+                        form.name.trim()
+                    };
+                    let r = db.add_library(name, path, form.kind);
+                    match self.report(r) {
+                        Some(id) => {
+                            self.reload_libraries();
+                            self.status = Some(format!("Scanning {name}…"));
+                            let scan = self.start_scan(id);
+                            let route = if form.kind.folder_is_series() {
+                                Route::Series(Some(id))
+                            } else {
+                                Route::Books {
+                                    library: Some(id),
+                                    author: None,
+                                }
+                            };
+                            return Task::batch([scan, self.navigate(route)]);
+                        }
+                        None => self.new_library = form,
+                    }
+                }
+            }
+            Message::RemoveLibrary(id) => {
+                self.confirm_remove = None;
+                if let Ok(db) = &self.db {
+                    let r = db.remove_library(id);
+                    self.report(r);
+                    self.reload_libraries();
+                    self.history.retain(|r| r.library() != Some(id));
+                    self.reload();
+                }
+            }
+            Message::ConfirmRemove(id) => self.confirm_remove = id,
+            Message::Rescan(id) => return self.start_scan(id),
+            Message::RescanAll => {
+                let ids: Vec<Id> = self.libraries.iter().map(|l| l.id).collect();
+                return Task::batch(
+                    ids.into_iter()
+                        .map(|id| self.start_scan(id))
+                        .collect::<Vec<_>>(),
+                );
+            }
+            Message::Scan(id, event) => match event {
+                Ok(ScanEvent::Started { total, .. }) => {
+                    self.scanning.insert(id, ScanProgress { done: 0, total });
+                }
+                Ok(ScanEvent::Progress { done, total, .. }) => {
+                    self.scanning.insert(id, ScanProgress { done, total });
+                }
+                Ok(ScanEvent::Finished(summary)) => return self.scan_finished(id, Some(summary)),
+                Err(e) => {
+                    self.status = Some(format!("Scan failed: {e}"));
+                    return self.scan_finished(id, None);
+                }
+            },
+            Message::FsChanged(id) => return self.start_scan(id),
+            Message::ReaderChanged(format, command) => {
+                if command.trim().is_empty() {
+                    self.config.readers.remove(format.as_str());
+                } else {
+                    self.config
+                        .readers
+                        .insert(format.as_str().to_owned(), command);
+                }
+                self.save_config();
+            }
+            Message::ToggleWatch(on) => {
+                self.config.watch = on;
+                self.save_config();
+            }
+            Message::DismissStatus => self.status = None,
+        }
+        Task::none()
+    }
+
+    pub fn subscription(&self) -> Subscription<Message> {
+        if !self.config.watch || self.libraries.is_empty() {
+            return Subscription::none();
+        }
+        let roots: Vec<(Id, PathBuf)> = self
+            .libraries
+            .iter()
+            .map(|l| (l.id, l.root_path.clone()))
+            .collect();
+        Subscription::run_with(roots, watch_stream)
+    }
+}
+
+// `Subscription::run_with` hands us `&D` with `D = Vec<_>`.
+#[allow(clippy::ptr_arg)]
+fn watch_stream(roots: &Vec<(Id, PathBuf)>) -> impl iced::futures::Stream<Item = Message> + use<> {
+    let roots = roots.clone();
+    iced::stream::channel(10, async move |mut output| {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let _watcher = match scan::watcher::watch(roots, move |id| {
+            let _ = tx.send(id);
+        }) {
+            Ok(w) => w,
+            Err(e) => {
+                tracing::warn!("file watching disabled: {e}");
+                return;
+            }
+        };
+        while let Some(id) = rx.recv().await {
+            if output.send(Message::FsChanged(id)).await.is_err() {
+                break;
+            }
+        }
+    })
+}
+
+pub fn series_card(s: Series) -> Card {
+    let count = if s.book_count == 1 {
+        "1 book".to_owned()
+    } else {
+        format!("{} books", s.book_count)
+    };
+    Card {
+        progress: (s.book_count > 0).then(|| s.read_count as f32 / s.book_count as f32),
+        read: s.book_count > 0 && s.read_count == s.book_count,
+        title: s.name,
+        subtitle: Some(count),
+        cover: s.cover_path,
+        badge: None,
+        on_press: Message::Navigate(Route::SeriesDetail(s.id)),
+        on_open: None,
+    }
+}
+
+pub fn book_card(b: Book) -> Card {
+    let subtitle = if b.authors.is_empty() {
+        b.series_name.clone()
+    } else {
+        Some(b.authors.join(", "))
+    };
+    Card {
+        badge: b.number_label(),
+        read: b.read_status == ReadStatus::Read,
+        progress: None,
+        title: b.title,
+        subtitle,
+        cover: b.cover_path,
+        on_press: Message::Navigate(Route::BookDetail(b.id)),
+        on_open: Some(Message::OpenBook(b.id)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn edit_form_parses_fields() {
+        let form = EditForm {
+            title: " Title ".into(),
+            authors: "A, B;  ,C".into(),
+            series: "  ".into(),
+            index: "2,5".into(),
+            description: "".into(),
+        };
+        let e = form.to_edit();
+        assert_eq!(e.title, "Title");
+        assert_eq!(e.authors, ["A", "B", "C"]);
+        assert_eq!(e.series, None);
+        assert_eq!(e.series_index, Some(2.5));
+        assert_eq!(e.description, None);
+    }
+
+    #[test]
+    fn route_scope() {
+        assert_eq!(
+            Route::Books {
+                library: Some(3),
+                author: None
+            }
+            .library(),
+            Some(3)
+        );
+        assert_eq!(Route::BookDetail(1).library(), None);
+        assert!(Route::Series(None).is_grid());
+        assert!(!Route::Settings.is_grid());
+    }
+}

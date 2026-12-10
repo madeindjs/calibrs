@@ -225,3 +225,45 @@ pub fn input(theme: &Theme, status: text_input::Status) -> text_input::Style {
     };
     s
 }
+
+/// Floating context menu panel.
+pub fn menu(_: &Theme) -> container::Style {
+    container::Style {
+        background: Some(SURFACE.into()),
+        text_color: Some(TEXT),
+        border: Border {
+            radius: 8.0.into(),
+            width: 1.0,
+            color: color!(0x3a3a42),
+        },
+        shadow: Shadow {
+            color: Color {
+                a: 0.6,
+                ..Color::BLACK
+            },
+            offset: Vector::new(0.0, 4.0),
+            blur_radius: 16.0,
+        },
+        ..Default::default()
+    }
+}
+
+pub fn menu_item(_: &Theme, status: button::Status) -> button::Style {
+    let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+    button::Style {
+        background: hovered.then(|| SURFACE_HOVER.into()),
+        text_color: if hovered { ACCENT } else { TEXT },
+        border: Border {
+            radius: 5.0.into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
+/// The area around an open context menu stays visible (no dimming).
+pub fn context_menu_backdrop(_: &Theme, _: iced_aw::style::Status) -> iced_aw::context_menu::Style {
+    iced_aw::context_menu::Style {
+        background: Color::TRANSPARENT.into(),
+    }
+}

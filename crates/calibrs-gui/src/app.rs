@@ -638,16 +638,34 @@ pub fn series_card(s: Series) -> Card {
     } else {
         format!("{} books", s.book_count)
     };
+    let all_read = s.book_count > 0 && s.read_count == s.book_count;
+    let menu = vec![
+        (
+            "Open".to_owned(),
+            Message::Navigate(Route::SeriesDetail(s.id)),
+        ),
+        if all_read {
+            (
+                "Mark all as unread".to_owned(),
+                Message::SetSeriesRead(s.id, ReadStatus::Unread),
+            )
+        } else {
+            (
+                "Mark all as read".to_owned(),
+                Message::SetSeriesRead(s.id, ReadStatus::Read),
+            )
+        },
+    ];
     Card {
         progress: (s.book_count > 0).then(|| s.read_count as f32 / s.book_count as f32),
-        read: s.book_count > 0 && s.read_count == s.book_count,
+        read: all_read,
         title: s.name,
         subtitle: Some(count),
         cover: s.cover_path,
         badge: None,
         on_press: Message::Navigate(Route::SeriesDetail(s.id)),
         on_open: None,
-        on_right_press: None,
+        menu,
     }
 }
 
@@ -658,11 +676,37 @@ pub fn book_card(b: Book) -> Card {
         Some(b.authors.join(", "))
     };
     let read = b.read_status == ReadStatus::Read;
-    let toggled = if read {
-        ReadStatus::Unread
-    } else {
-        ReadStatus::Read
-    };
+    let mut menu = vec![
+        ("▶  Read".to_owned(), Message::OpenBook(b.id)),
+        if read {
+            (
+                "Mark as unread".to_owned(),
+                Message::SetReadStatus(b.id, ReadStatus::Unread),
+            )
+        } else {
+            (
+                "Mark as read".to_owned(),
+                Message::SetReadStatus(b.id, ReadStatus::Read),
+            )
+        },
+    ];
+    if b.read_status != ReadStatus::Reading {
+        menu.push((
+            "Mark as in progress".to_owned(),
+            Message::SetReadStatus(b.id, ReadStatus::Reading),
+        ));
+    }
+    menu.push((
+        "Details".to_owned(),
+        Message::Navigate(Route::BookDetail(b.id)),
+    ));
+    if let Some(series_id) = b.series_id {
+        menu.push((
+            "Go to series".to_owned(),
+            Message::Navigate(Route::SeriesDetail(series_id)),
+        ));
+    }
+    menu.push(("Show in folder".to_owned(), Message::RevealBook(b.id)));
     Card {
         badge: b.number_label(),
         read,
@@ -672,7 +716,7 @@ pub fn book_card(b: Book) -> Card {
         cover: b.cover_path,
         on_press: Message::Navigate(Route::BookDetail(b.id)),
         on_open: Some(Message::OpenBook(b.id)),
-        on_right_press: Some(Message::SetReadStatus(b.id, toggled)),
+        menu,
     }
 }
 
@@ -707,15 +751,64 @@ mod tests {
         }
     }
 
+    fn status_toggle(card: &Card) -> Option<ReadStatus> {
+        card.menu.iter().find_map(|(_, m)| match m {
+            Message::SetReadStatus(7, s) if *s != ReadStatus::Reading => Some(*s),
+            _ => None,
+        })
+    }
+
     #[test]
-    fn right_click_toggles_read_status() {
-        let toggle = |status| match book_card(book(status)).on_right_press {
-            Some(Message::SetReadStatus(7, s)) => s,
-            other => panic!("unexpected {other:?}"),
-        };
-        assert_eq!(toggle(ReadStatus::Unread), ReadStatus::Read);
-        assert_eq!(toggle(ReadStatus::Reading), ReadStatus::Read);
-        assert_eq!(toggle(ReadStatus::Read), ReadStatus::Unread);
+    fn book_context_menu_toggles_read_status() {
+        assert_eq!(
+            status_toggle(&book_card(book(ReadStatus::Unread))),
+            Some(ReadStatus::Read)
+        );
+        assert_eq!(
+            status_toggle(&book_card(book(ReadStatus::Reading))),
+            Some(ReadStatus::Read)
+        );
+        assert_eq!(
+            status_toggle(&book_card(book(ReadStatus::Read))),
+            Some(ReadStatus::Unread)
+        );
+    }
+
+    #[test]
+    fn book_context_menu_actions() {
+        let mut b = book(ReadStatus::Unread);
+        b.series_id = Some(3);
+        let card = book_card(b);
+        let has = |pred: &dyn Fn(&Message) -> bool| card.menu.iter().any(|(_, m)| pred(m));
+        assert!(has(&|m| matches!(m, Message::OpenBook(7))));
+        assert!(has(&|m| matches!(m, Message::RevealBook(7))));
+        assert!(has(&|m| matches!(
+            m,
+            Message::Navigate(Route::BookDetail(7))
+        )));
+        assert!(has(&|m| matches!(
+            m,
+            Message::Navigate(Route::SeriesDetail(3))
+        )));
+        assert!(has(&|m| matches!(
+            m,
+            Message::SetReadStatus(7, ReadStatus::Reading)
+        )));
+
+        let card = book_card(book(ReadStatus::Reading));
+        assert!(
+            !card
+                .menu
+                .iter()
+                .any(|(_, m)| matches!(m, Message::SetReadStatus(_, ReadStatus::Reading))),
+            "no 'in progress' entry when already reading"
+        );
+        assert!(
+            !card
+                .menu
+                .iter()
+                .any(|(_, m)| matches!(m, Message::Navigate(Route::SeriesDetail(_))))
+        );
     }
 
     #[test]

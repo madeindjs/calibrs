@@ -4,10 +4,10 @@
 use crate::app::Message;
 use crate::theme;
 use iced::widget::{
-    Space, button, column, container, hover, image, mouse_area, responsive, row, scrollable, stack,
-    text,
+    Space, button, column, container, hover, image, responsive, row, scrollable, stack, text,
 };
 use iced::{Alignment, ContentFit, Element, Length, Padding};
+use iced_aw::ContextMenu;
 use std::path::PathBuf;
 
 pub const GRID_ID: &str = "cover-grid";
@@ -31,8 +31,8 @@ pub struct Card {
     pub on_press: Message,
     /// Quick "open in reader" action shown on hover (books only).
     pub on_open: Option<Message>,
-    /// Right click action (books: toggle read / unread).
-    pub on_right_press: Option<Message>,
+    /// Context menu entries shown on right click: (label, action).
+    pub menu: Vec<(String, Message)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -165,10 +165,29 @@ pub fn card_view<'a>(card: &'a Card, width: f32) -> Element<'a, Message> {
     .on_press(card.on_press.clone())
     .padding(CARD_PADDING)
     .style(theme::card);
-    match &card.on_right_press {
-        Some(msg) => mouse_area(card_button).on_right_press(msg.clone()).into(),
-        None => card_button.into(),
+    if card.menu.is_empty() {
+        return card_button.into();
     }
+    ContextMenu::new(card_button, move || context_menu(&card.menu))
+        .style(theme::context_menu_backdrop)
+        .into()
+}
+
+/// The floating list of actions shown by a right click on a card.
+fn context_menu(items: &[(String, Message)]) -> Element<'_, Message> {
+    let entries = items.iter().map(|(label, message)| {
+        button(text(label).size(13))
+            .on_press(message.clone())
+            .width(Length::Fill)
+            .padding([7, 12])
+            .style(theme::menu_item)
+            .into()
+    });
+    container(column(entries).spacing(2))
+        .padding(4)
+        .width(200)
+        .style(theme::menu)
+        .into()
 }
 
 /// The scrollable, virtualized grid.

@@ -18,7 +18,7 @@ roxmltree = "0.21"
 unrar = { version = "0.5", optional = true }
 hayro = "0.10"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp"] }
-walkdir = "3"
+walkdir = "2.5"
 rayon = "1.12"
 notify-debouncer-full = "0.8"
 natord = "1"

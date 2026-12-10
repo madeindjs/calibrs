@@ -8,5 +8,6 @@ pub use error::{Error, Result};
 pub mod db;
 
 pub use db::Db;
+pub mod scan;
 pub mod series;
 pub mod thumbs;

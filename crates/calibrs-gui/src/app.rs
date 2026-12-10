@@ -647,6 +647,7 @@ pub fn series_card(s: Series) -> Card {
         badge: None,
         on_press: Message::Navigate(Route::SeriesDetail(s.id)),
         on_open: None,
+        on_right_press: None,
     }
 }
 
@@ -656,21 +657,66 @@ pub fn book_card(b: Book) -> Card {
     } else {
         Some(b.authors.join(", "))
     };
+    let read = b.read_status == ReadStatus::Read;
+    let toggled = if read {
+        ReadStatus::Unread
+    } else {
+        ReadStatus::Read
+    };
     Card {
         badge: b.number_label(),
-        read: b.read_status == ReadStatus::Read,
+        read,
         progress: None,
         title: b.title,
         subtitle,
         cover: b.cover_path,
         on_press: Message::Navigate(Route::BookDetail(b.id)),
         on_open: Some(Message::OpenBook(b.id)),
+        on_right_press: Some(Message::SetReadStatus(b.id, toggled)),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn book(status: ReadStatus) -> Book {
+        Book {
+            id: 7,
+            library_id: 1,
+            series_id: None,
+            series_name: None,
+            path: PathBuf::from("/b.epub"),
+            format: Format::Epub,
+            size: 0,
+            mtime: 0,
+            title: "B".into(),
+            authors: vec![],
+            series_index: None,
+            volume: None,
+            chapter: None,
+            description: None,
+            language: None,
+            publisher: None,
+            published_at: None,
+            page_count: None,
+            cover_path: None,
+            read_status: status,
+            added_at: 0,
+            meta_locked: false,
+        }
+    }
+
+    #[test]
+    fn right_click_toggles_read_status() {
+        let toggle = |status| match book_card(book(status)).on_right_press {
+            Some(Message::SetReadStatus(7, s)) => s,
+            other => panic!("unexpected {other:?}"),
+        };
+        assert_eq!(toggle(ReadStatus::Unread), ReadStatus::Read);
+        assert_eq!(toggle(ReadStatus::Reading), ReadStatus::Read);
+        assert_eq!(toggle(ReadStatus::Read), ReadStatus::Unread);
+    }
 
     #[test]
     fn edit_form_parses_fields() {

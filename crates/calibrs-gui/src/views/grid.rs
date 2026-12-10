@@ -4,7 +4,8 @@
 use crate::app::Message;
 use crate::theme;
 use iced::widget::{
-    Space, button, column, container, hover, image, responsive, row, scrollable, stack, text,
+    Space, button, column, container, hover, image, mouse_area, responsive, row, scrollable, stack,
+    text,
 };
 use iced::{Alignment, ContentFit, Element, Length, Padding};
 use std::path::PathBuf;
@@ -30,6 +31,8 @@ pub struct Card {
     pub on_press: Message,
     /// Quick "open in reader" action shown on hover (books only).
     pub on_open: Option<Message>,
+    /// Right click action (books: toggle read / unread).
+    pub on_right_press: Option<Message>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -152,7 +155,7 @@ pub fn card_view<'a>(card: &'a Card, width: f32) -> Element<'a, Message> {
                 .clip(true),
         );
     }
-    button(
+    let card_button = button(
         column![
             cover(card, width),
             info.width(width).height(TEXT_HEIGHT - 8.0)
@@ -161,8 +164,11 @@ pub fn card_view<'a>(card: &'a Card, width: f32) -> Element<'a, Message> {
     )
     .on_press(card.on_press.clone())
     .padding(CARD_PADDING)
-    .style(theme::card)
-    .into()
+    .style(theme::card);
+    match &card.on_right_press {
+        Some(msg) => mouse_area(card_button).on_right_press(msg.clone()).into(),
+        None => card_button.into(),
+    }
 }
 
 /// The scrollable, virtualized grid.

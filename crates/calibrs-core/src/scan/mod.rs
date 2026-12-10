@@ -1,5 +1,7 @@
 //! Incremental library scanner.
 
+pub mod watcher;
+
 use crate::Result;
 use crate::db::{Db, NewBook};
 use crate::model::{Format, Library};

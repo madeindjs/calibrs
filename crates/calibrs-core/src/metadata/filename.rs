@@ -61,11 +61,11 @@ pub fn parse(stem: &str) -> ParsedName {
         .map(|c| c.get(0).unwrap().start())
         .min();
 
-    if cut.is_none() {
-        if let Some(c) = TRAILING_NUMBER.captures(&title) {
-            cut = Some(c.get(0).unwrap().start());
-            chapter = num(c);
-        }
+    if cut.is_none()
+        && let Some(c) = TRAILING_NUMBER.captures(&title)
+    {
+        cut = Some(c.get(0).unwrap().start());
+        chapter = num(c);
     }
 
     let series = cut

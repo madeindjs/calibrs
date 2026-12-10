@@ -134,20 +134,20 @@ pub(crate) fn parse_opf(xml: &str, opf_path: &str) -> Result<(BookMeta, Option<S
     }
 
     // EPUB3 collections are used only when no calibre series is present.
-    if meta.series.is_none() {
-        if let Some((id, name)) = collection {
-            let props = id.and_then(|id| refines.remove(&id)).unwrap_or_default();
-            let is_series = props
+    if meta.series.is_none()
+        && let Some((id, name)) = collection
+    {
+        let props = id.and_then(|id| refines.remove(&id)).unwrap_or_default();
+        let is_series = props
+            .iter()
+            .find(|(p, _)| p == "collection-type")
+            .is_none_or(|(_, v)| v == "series");
+        if is_series {
+            meta.series = Some(name);
+            meta.series_index = props
                 .iter()
-                .find(|(p, _)| p == "collection-type")
-                .is_none_or(|(_, v)| v == "series");
-            if is_series {
-                meta.series = Some(name);
-                meta.series_index = props
-                    .iter()
-                    .find(|(p, _)| p == "group-position")
-                    .and_then(|(_, v)| v.trim().parse().ok());
-            }
+                .find(|(p, _)| p == "group-position")
+                .and_then(|(_, v)| v.trim().parse().ok());
         }
     }
 

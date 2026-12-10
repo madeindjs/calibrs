@@ -1,0 +1,19 @@
+[package]
+name = "calibrs-gui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "calibrs"
+path = "src/main.rs"
+
+[dependencies]
+calibrs-core = { path = "../calibrs-core" }
+iced = { version = "0.14", features = ["image", "tokio", "advanced"] }
+rfd = "0.18"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[lints]
+workspace = true

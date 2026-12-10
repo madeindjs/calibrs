@@ -1,0 +1,10 @@
+//! Core of calibrs: library database, scanning, metadata extraction.
+
+pub mod error;
+pub mod metadata;
+pub mod model;
+
+pub use error::{Error, Result};
+pub mod db;
+
+pub use db::Db;

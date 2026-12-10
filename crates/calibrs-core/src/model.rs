@@ -1,0 +1,236 @@
+//! Domain types shared by the database, scanner and GUI.
+
+use std::fmt;
+use std::path::{Path, PathBuf};
+
+pub type Id = i64;
+
+macro_rules! str_enum {
+    ($name:ident { $($variant:ident => $s:literal),+ $(,)? }) => {
+        impl $name {
+            pub const ALL: &'static [$name] = &[$($name::$variant),+];
+            pub fn as_str(self) -> &'static str {
+                match self { $($name::$variant => $s),+ }
+            }
+            pub fn parse(s: &str) -> Option<Self> {
+                match s { $($s => Some($name::$variant),)+ _ => None }
+            }
+        }
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(self.label())
+            }
+        }
+    };
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum LibraryKind {
+    #[default]
+    Books,
+    Comics,
+    Manga,
+}
+str_enum!(LibraryKind { Books => "books", Comics => "comics", Manga => "manga" });
+
+impl LibraryKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            LibraryKind::Books => "Books",
+            LibraryKind::Comics => "Comics",
+            LibraryKind::Manga => "Manga",
+        }
+    }
+    /// Comics and manga are organized by folders: a folder is a series.
+    pub fn folder_is_series(self) -> bool {
+        !matches!(self, LibraryKind::Books)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Format {
+    Epub,
+    Cbz,
+    Cbr,
+    Pdf,
+}
+str_enum!(Format { Epub => "epub", Cbz => "cbz", Cbr => "cbr", Pdf => "pdf" });
+
+impl Format {
+    pub fn label(self) -> &'static str {
+        match self {
+            Format::Epub => "EPUB",
+            Format::Cbz => "CBZ",
+            Format::Cbr => "CBR",
+            Format::Pdf => "PDF",
+        }
+    }
+    pub fn from_path(path: &Path) -> Option<Self> {
+        let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+        match ext.as_str() {
+            "epub" => Some(Format::Epub),
+            "cbz" | "zip" => Some(Format::Cbz),
+            "cbr" | "rar" => Some(Format::Cbr),
+            "pdf" => Some(Format::Pdf),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum ReadStatus {
+    #[default]
+    Unread,
+    Reading,
+    Read,
+}
+str_enum!(ReadStatus { Unread => "unread", Reading => "reading", Read => "read" });
+
+impl ReadStatus {
+    pub fn label(self) -> &'static str {
+        match self {
+            ReadStatus::Unread => "Unread",
+            ReadStatus::Reading => "Reading",
+            ReadStatus::Read => "Read",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Library {
+    pub id: Id,
+    pub name: String,
+    pub root_path: PathBuf,
+    pub kind: LibraryKind,
+    pub last_scan_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Series {
+    pub id: Id,
+    pub library_id: Id,
+    pub name: String,
+    pub description: Option<String>,
+    pub cover_path: Option<PathBuf>,
+    pub book_count: i64,
+    pub read_count: i64,
+    pub locked: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Book {
+    pub id: Id,
+    pub library_id: Id,
+    pub series_id: Option<Id>,
+    pub series_name: Option<String>,
+    pub path: PathBuf,
+    pub format: Format,
+    pub size: i64,
+    pub mtime: i64,
+    pub title: String,
+    pub authors: Vec<String>,
+    pub series_index: Option<f32>,
+    pub volume: Option<f32>,
+    pub chapter: Option<f32>,
+    pub description: Option<String>,
+    pub language: Option<String>,
+    pub publisher: Option<String>,
+    pub published_at: Option<String>,
+    pub page_count: Option<i64>,
+    pub cover_path: Option<PathBuf>,
+    pub read_status: ReadStatus,
+    pub added_at: i64,
+    pub meta_locked: bool,
+}
+
+impl Book {
+    /// Short label like "Vol. 3" or "Ch. 12" for cover badges.
+    pub fn number_label(&self) -> Option<String> {
+        let fmt = |n: f32| {
+            if n.fract() == 0.0 {
+                format!("{}", n as i64)
+            } else {
+                format!("{n}")
+            }
+        };
+        match (self.volume, self.chapter, self.series_index) {
+            (Some(v), _, _) => Some(format!("Vol. {}", fmt(v))),
+            (None, Some(c), _) => Some(format!("#{}", fmt(c))),
+            (None, None, Some(i)) => Some(format!("#{}", fmt(i))),
+            _ => None,
+        }
+    }
+}
+
+/// Metadata extracted from a file (all optional: extractors are best effort).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct BookMeta {
+    pub title: Option<String>,
+    pub authors: Vec<String>,
+    pub series: Option<String>,
+    pub series_index: Option<f32>,
+    pub volume: Option<f32>,
+    pub chapter: Option<f32>,
+    pub description: Option<String>,
+    pub language: Option<String>,
+    pub publisher: Option<String>,
+    pub published_at: Option<String>,
+    pub page_count: Option<i64>,
+}
+
+/// Fields the user may edit manually. Saving locks the book metadata.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct BookEdit {
+    pub title: String,
+    pub authors: Vec<String>,
+    pub series: Option<String>,
+    pub series_index: Option<f32>,
+    pub description: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SortBy {
+    #[default]
+    Title,
+    RecentlyAdded,
+    Author,
+}
+
+impl SortBy {
+    pub const ALL: &'static [SortBy] = &[SortBy::Title, SortBy::RecentlyAdded, SortBy::Author];
+}
+
+impl fmt::Display for SortBy {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            SortBy::Title => "Title",
+            SortBy::RecentlyAdded => "Recently added",
+            SortBy::Author => "Author",
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn format_from_extension() {
+        assert_eq!(Format::from_path(Path::new("/a/B.CBZ")), Some(Format::Cbz));
+        assert_eq!(Format::from_path(Path::new("x.epub")), Some(Format::Epub));
+        assert_eq!(Format::from_path(Path::new("x.txt")), None);
+    }
+
+    #[test]
+    fn enums_roundtrip() {
+        for k in LibraryKind::ALL {
+            assert_eq!(LibraryKind::parse(k.as_str()), Some(*k));
+        }
+        for f in Format::ALL {
+            assert_eq!(Format::parse(f.as_str()), Some(*f));
+        }
+        for r in ReadStatus::ALL {
+            assert_eq!(ReadStatus::parse(r.as_str()), Some(*r));
+        }
+    }
+}

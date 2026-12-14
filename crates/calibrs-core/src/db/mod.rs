@@ -14,6 +14,7 @@ fn migrations() -> Migrations<'static> {
         M::up(include_str!("migrations/001_init.sql")),
         M::up(include_str!("migrations/002_epub_version.sql")),
         M::up(include_str!("migrations/003_library_organize.sql")),
+        M::up(include_str!("migrations/004_cbz_number.sql")),
     ])
 }
 

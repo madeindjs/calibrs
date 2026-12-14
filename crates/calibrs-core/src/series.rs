@@ -45,6 +45,13 @@ pub fn resolve(kind: LibraryKind, root: &Path, path: &Path, mut meta: BookMeta) 
         .unwrap_or_default();
     let parsed = filename::parse(&stem);
 
+    // The file's own numbering is the source of truth for the series index:
+    // ComicInfo `Number` (chapter) before `Volume`, ahead of anything guessed
+    // from the file or folder names.
+    if meta.series_index.is_none() {
+        meta.series_index = meta.chapter.or(meta.volume);
+    }
+
     let series = if kind.folder_is_series() {
         let (folder, numbering) = folder_series(root, path);
         meta.volume = meta.volume.or(parsed.volume).or(numbering.volume);

@@ -330,7 +330,7 @@ impl Db {
             None => None,
         };
         let m = &b.meta;
-        let series_index = m.series_index.or(m.volume).or(m.chapter);
+        let series_index = m.series_index.or(m.chapter).or(m.volume);
         self.conn.execute(
             "INSERT INTO books (library_id, series_id, path, format, size, mtime, title,
                 series_index, volume, chapter, description, language, publisher,

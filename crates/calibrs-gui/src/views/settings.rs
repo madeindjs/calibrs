@@ -40,7 +40,32 @@ fn libraries(app: &App) -> Element<'_, Message> {
                 .style(theme::danger)
                 .into()
         };
-        list = list.push(
+        let lib_id = lib.id;
+        let organize = column![
+            row![
+                text_input(
+                    "Organize files, e.g. {series}/{authors} - {title} ({published}) [{language}]",
+                    lib.organize_format.as_deref().unwrap_or(""),
+                )
+                .on_input(move |v| Message::LibraryFormatChanged(lib_id, v))
+                .size(13)
+                .padding(6)
+                .style(theme::input),
+                button(text("Organize now").size(13))
+                    .on_press_maybe(
+                        (lib.organize_format.is_some() && !app.upgrading)
+                            .then_some(Message::OrganizeLibrary(lib_id))
+                    )
+                    .style(theme::secondary),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+            text("Files move when you save metadata. Placeholders: {title} {authors} {series} {series_index} {volume} {chapter} {published} {language} {publisher}")
+                .size(11)
+                .color(theme::MUTED),
+        ]
+        .spacing(4);
+        list = list.push(column![
             row![
                 column![
                     text(&lib.name).size(15),
@@ -58,7 +83,8 @@ fn libraries(app: &App) -> Element<'_, Message> {
             ]
             .spacing(12)
             .align_y(Alignment::Center),
-        );
+            organize,
+        ].spacing(8));
     }
     if app.libraries.is_empty() {
         list = list.push(

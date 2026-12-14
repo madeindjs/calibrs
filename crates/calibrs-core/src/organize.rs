@@ -1,0 +1,264 @@
+//! Opinionated file layout: move a book to the path its library's format
+//! describes, e.g. `{series}/{authors} - {title} ({published}) [{language}]`.
+//!
+//! Placeholders: `{title} {authors} {series} {series_index} {volume} {chapter}
+//! {published}` (year) `{published_full} {language} {publisher}`. A placeholder
+//! without a value disappears, along with the empty brackets and dangling
+//! separators it leaves behind.
+
+use crate::db::Db;
+use crate::model::{Book, Id};
+use crate::{Error, Result};
+use std::path::{Path, PathBuf};
+
+const MAX_COMPONENT: usize = 200;
+
+fn number(n: f32) -> String {
+    if n.fract() == 0.0 {
+        format!("{}", n as i64)
+    } else {
+        format!("{n}")
+    }
+}
+
+/// Make a metadata value safe to use inside a file name.
+fn clean_value(v: &str) -> String {
+    v.chars()
+        .filter(|c| !c.is_control() && !matches!(c, ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+        .map(|c| if matches!(c, '/' | '\\') { '-' } else { c })
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+fn value(book: &Book, key: &str) -> String {
+    let opt = |o: &Option<String>| o.as_deref().map(clean_value).unwrap_or_default();
+    match key {
+        "title" => clean_value(&book.title),
+        "authors" => clean_value(&book.authors.join(", ")),
+        "series" => opt(&book.series_name),
+        "series_index" => book.series_index.map(number).unwrap_or_default(),
+        "volume" => book.volume.map(number).unwrap_or_default(),
+        "chapter" => book.chapter.map(number).unwrap_or_default(),
+        "published" => book
+            .published_at
+            .as_deref()
+            .map(|p| clean_value(p.split('-').next().unwrap_or(p)))
+            .unwrap_or_default(),
+        "published_full" => opt(&book.published_at),
+        "language" => opt(&book.language),
+        "publisher" => opt(&book.publisher),
+        _ => String::new(),
+    }
+}
+
+fn fill(segment: &str, book: &Book) -> String {
+    let mut out = String::new();
+    let mut rest = segment;
+    while let Some(start) = rest.find('{') {
+        out.push_str(&rest[..start]);
+        match rest[start..].find('}') {
+            Some(end) => {
+                out.push_str(&value(book, &rest[start + 1..start + end]));
+                rest = &rest[start + end + 1..];
+            }
+            None => {
+                rest = &rest[start..];
+                break;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Remove what empty placeholders leave behind: empty brackets, repeated
+/// spaces and separators at either end.
+fn tidy(s: &str) -> String {
+    let mut s = s.to_string();
+    for empty in ["()", "[]"] {
+        while s.contains(empty) {
+            s = s.replace(empty, "");
+        }
+    }
+    let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    s.trim_matches(|c: char| matches!(c, ' ' | '-' | '_' | ',' | '.'))
+        .to_string()
+}
+
+fn truncate(s: &str) -> String {
+    if s.len() <= MAX_COMPONENT {
+        return s.to_string();
+    }
+    let mut end = MAX_COMPONENT;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s[..end].trim_end().to_string()
+}
+
+/// Relative path (with the file's extension) the format gives `book`.
+/// Empty directory segments are skipped; an empty file name falls back to the
+/// current file stem.
+pub fn render(format: &str, book: &Book) -> PathBuf {
+    let mut parts: Vec<String> = format
+        .split('/')
+        .map(|seg| truncate(&tidy(&fill(seg, book))))
+        .filter(|s| !s.is_empty() && s != "." && s != "..")
+        .collect();
+    let ext = book.path.extension().and_then(|e| e.to_str());
+    if parts.is_empty() {
+        let stem = book.path.file_stem().and_then(|s| s.to_str()).unwrap_or("Unknown");
+        parts.push(stem.to_string());
+    }
+    if let (Some(last), Some(ext)) = (parts.last_mut(), ext) {
+        last.push('.');
+        last.push_str(ext);
+    }
+    parts.iter().collect()
+}
+
+fn same_file(a: &Path, b: &Path) -> bool {
+    matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
+}
+
+fn move_file(from: &Path, to: &Path) -> Result<()> {
+    if std::fs::rename(from, to).is_ok() {
+        return Ok(());
+    }
+    // Across devices: copy, then delete the source.
+    std::fs::copy(from, to)?;
+    std::fs::remove_file(from)?;
+    Ok(())
+}
+
+fn prune_empty_dirs(mut dir: &Path, root: &Path) {
+    while dir != root && dir.starts_with(root) {
+        if std::fs::remove_dir(dir).is_err() {
+            break;
+        }
+        match dir.parent() {
+            Some(p) => dir = p,
+            None => break,
+        }
+    }
+}
+
+/// Move one book to the place its library's format says. Returns `false` when
+/// the library has no format or the book is already in place. The book keeps
+/// its id, so read status and edits survive.
+pub fn move_book(db: &Db, id: Id) -> Result<bool> {
+    let book = db.book(id)?;
+    let lib = db.library(book.library_id)?;
+    let Some(format) = lib.organize_format.as_deref() else {
+        return Ok(false);
+    };
+    let target = lib.root_path.join(render(format, &book));
+    if target == book.path {
+        return Ok(false);
+    }
+    if !target.starts_with(&lib.root_path) {
+        return Err(Error::Invalid {
+            path: target,
+            reason: "outside the library".into(),
+        });
+    }
+    if target.exists() && !same_file(&target, &book.path) {
+        return Err(Error::Invalid {
+            path: target,
+            reason: "a file already exists there".into(),
+        });
+    }
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    move_file(&book.path, &target)?;
+    let updated = crate::edit::file_state(&target)
+        .and_then(|(mtime, size)| db.set_book_file(id, &target, book.format, mtime, size));
+    if let Err(e) = updated {
+        let _ = move_file(&target, &book.path);
+        return Err(e);
+    }
+    if let Some(dir) = book.path.parent() {
+        prune_empty_dirs(dir, &lib.root_path);
+    }
+    Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{Format, ReadStatus};
+
+    fn book() -> Book {
+        Book {
+            id: 1,
+            library_id: 1,
+            series_id: None,
+            series_name: Some("Dune".into()),
+            path: PathBuf::from("/lib/x.epub"),
+            format: Format::Epub,
+            size: 0,
+            mtime: 0,
+            title: "Dune".into(),
+            authors: vec!["Frank Herbert".into()],
+            series_index: Some(1.0),
+            volume: None,
+            chapter: None,
+            description: None,
+            language: Some("en".into()),
+            publisher: None,
+            published_at: Some("1965-08-01".into()),
+            page_count: None,
+            cover_path: None,
+            read_status: ReadStatus::default(),
+            added_at: 0,
+            meta_locked: false,
+            epub_version: None,
+        }
+    }
+
+    const FMT: &str = "{series}/{authors} - {title} ({published}) [{language}]";
+
+    #[test]
+    fn renders_all_fields() {
+        assert_eq!(
+            render(FMT, &book()),
+            PathBuf::from("Dune/Frank Herbert - Dune (1965) [en].epub")
+        );
+    }
+
+    #[test]
+    fn drops_missing_values() {
+        let mut b = book();
+        b.series_name = None;
+        b.published_at = None;
+        b.authors.clear();
+        assert_eq!(render(FMT, &b), PathBuf::from("Dune [en].epub"));
+    }
+
+    #[test]
+    fn sanitizes_values_and_cannot_escape() {
+        let mut b = book();
+        b.title = "Who? A/B: <test>".into();
+        assert_eq!(
+            render("../{title}", &b),
+            PathBuf::from("Who A-B test.epub")
+        );
+    }
+
+    #[test]
+    fn empty_result_keeps_current_name() {
+        let mut b = book();
+        b.title.clear();
+        assert_eq!(render("{title}", &b), PathBuf::from("x.epub"));
+    }
+
+    #[test]
+    fn truncates_long_names() {
+        let mut b = book();
+        b.title = "é".repeat(300);
+        let p = render("{title}", &b);
+        assert!(p.to_str().unwrap().len() <= MAX_COMPONENT + 5);
+    }
+}

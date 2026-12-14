@@ -101,6 +101,7 @@ fn library_from_row(r: &Row) -> rusqlite::Result<Library> {
         root_path: PathBuf::from(r.get::<_, String>(2)?),
         kind: LibraryKind::parse(&r.get::<_, String>(3)?).unwrap_or_default(),
         last_scan_at: r.get(4)?,
+        organize_format: r.get(5)?,
     })
 }
 
@@ -149,7 +150,7 @@ impl Db {
 
     pub fn libraries(&self) -> Result<Vec<Library>> {
         let mut st = self.conn.prepare(
-            "SELECT id, name, root_path, kind, last_scan_at FROM libraries ORDER BY name COLLATE natsort",
+            "SELECT id, name, root_path, kind, last_scan_at, organize_format FROM libraries ORDER BY name COLLATE natsort",
         )?;
         let rows = st.query_map([], library_from_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -158,7 +159,7 @@ impl Db {
     pub fn library(&self, id: Id) -> Result<Library> {
         self.conn
             .query_row(
-                "SELECT id, name, root_path, kind, last_scan_at FROM libraries WHERE id = ?1",
+                "SELECT id, name, root_path, kind, last_scan_at, organize_format FROM libraries WHERE id = ?1",
                 [id],
                 library_from_row,
             )
@@ -172,6 +173,16 @@ impl Db {
         self.conn.execute(
             "DELETE FROM authors WHERE id NOT IN (SELECT author_id FROM book_authors)",
             [],
+        )?;
+        Ok(())
+    }
+
+    /// Set (or clear, when blank) the library's file organization format.
+    pub fn set_library_format(&self, id: Id, format: Option<&str>) -> Result<()> {
+        let format = format.filter(|f| !f.trim().is_empty());
+        self.conn.execute(
+            "UPDATE libraries SET organize_format = ?2 WHERE id = ?1",
+            params![id, format],
         )?;
         Ok(())
     }
@@ -481,6 +492,16 @@ impl Db {
         )?;
         let rows = st.query_map([library_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Totals across all libraries: (series, books, authors).
+    pub fn totals(&self) -> Result<(i64, i64, i64)> {
+        Ok(self.conn.query_row(
+            "SELECT (SELECT count(*) FROM series), (SELECT count(*) FROM books),
+                    (SELECT count(DISTINCT author_id) FROM book_authors)",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?)
     }
 
     // ---- user edits ------------------------------------------------------

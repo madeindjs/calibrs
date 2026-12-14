@@ -11,6 +11,7 @@ pub use db::Db;
 pub mod config;
 pub mod edit;
 pub mod launcher;
+pub mod organize;
 pub mod scan;
 pub mod series;
 pub mod thumbs;

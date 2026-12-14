@@ -94,6 +94,9 @@ pub enum Message {
     RemoveLibrary(Id),
     ConfirmRemove(Option<Id>),
     Rescan(Id),
+    LibraryFormatChanged(Id, String),
+    OrganizeLibrary(Id),
+    LibraryOrganized(Result<(usize, usize), String>),
     RescanAll,
     Scan(Id, Result<ScanEvent, String>),
     FsChanged(Id),
@@ -226,6 +229,8 @@ pub struct App {
 
     pub cards: Vec<Card>,
     pub authors: Vec<(String, i64)>,
+    /// Sidebar totals: (series, books, authors).
+    pub totals: (i64, i64, i64),
     pub series: Option<Series>,
     pub series_books: Vec<Card>,
     pub book: Option<Book>,
@@ -270,6 +275,7 @@ impl App {
             scroll_y: 0.0,
             cards: Vec::new(),
             authors: Vec::new(),
+            totals: (0, 0, 0),
             series: None,
             series_books: Vec::new(),
             book: None,
@@ -390,6 +396,9 @@ impl App {
     fn reload(&mut self) {
         let Ok(db) = &self.db else { return };
         let propose = (self.config.propose_epub3, self.config.propose_cbz);
+        if let Ok(t) = db.totals() {
+            self.totals = t;
+        }
         let search = Some(self.search.trim().to_owned()).filter(|s| !s.is_empty());
         let result: calibrs_core::Result<()> = (|| {
             match &self.route {
@@ -697,7 +706,7 @@ impl App {
                         self.status = Some("The title cannot be empty".into());
                         return Task::none();
                     }
-                    let r = db.edit_book(book.id, &form.to_edit());
+                    let r = edit::save_book(db, book.id, &form.to_edit());
                     if self.report(r).is_some() {
                         self.edit = None;
                         self.reload();
@@ -882,6 +891,49 @@ impl App {
             }
             Message::ConfirmRemove(id) => self.confirm_remove = id,
             Message::Rescan(id) => return self.start_scan(id),
+            Message::LibraryFormatChanged(id, format) => {
+                if let Ok(db) = &self.db {
+                    let r = db.set_library_format(id, Some(&format));
+                    if self.report(r).is_some() {
+                        self.reload_libraries();
+                    }
+                }
+            }
+            Message::OrganizeLibrary(id) => {
+                if self.upgrading {
+                    return Task::none();
+                }
+                self.upgrading = true;
+                self.status = Some("Organizing files…".into());
+                let db_path = self.paths.db.clone();
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                std::thread::spawn(move || {
+                    let r = Db::open(&db_path)
+                        .and_then(|db| edit::organize_library(&db, id))
+                        .map(|rs| {
+                            let moved = rs.iter().filter(|(_, r)| matches!(r, Ok(true))).count();
+                            let failed = rs.iter().filter(|(_, r)| r.is_err()).count();
+                            (moved, failed)
+                        })
+                        .map_err(|e| e.to_string());
+                    let _ = tx.send(r);
+                });
+                return Task::perform(
+                    async move { rx.await.unwrap_or(Err("cancelled".into())) },
+                    Message::LibraryOrganized,
+                );
+            }
+            Message::LibraryOrganized(result) => {
+                self.upgrading = false;
+                self.status = Some(match result {
+                    Ok((moved, 0)) => format!("Moved {moved} file(s)"),
+                    Ok((moved, failed)) => {
+                        format!("Moved {moved} file(s), {failed} skipped (name taken or error)")
+                    }
+                    Err(e) => e,
+                });
+                self.reload();
+            }
             Message::RescanAll => {
                 let ids: Vec<Id> = self.libraries.iter().map(|l| l.id).collect();
                 return Task::batch(

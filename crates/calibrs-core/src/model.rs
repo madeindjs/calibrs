@@ -108,6 +108,8 @@ pub struct Library {
     pub root_path: PathBuf,
     pub kind: LibraryKind,
     pub last_scan_at: Option<i64>,
+    /// Path template used to organize files, e.g. `{series}/{authors} - {title}`.
+    pub organize_format: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

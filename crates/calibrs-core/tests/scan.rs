@@ -212,3 +212,39 @@ fn save_batch_writes_epubs_and_survives_failures() {
     let s = scan_library(&db, &lib, &covers, |_| {}).unwrap();
     assert_eq!(s.updated, 0, "our own write is not seen as a change");
 }
+
+#[test]
+fn saving_moves_the_file_and_keeps_the_book() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("books");
+    epub(&root.join("a.epub"), "Alpha");
+    epub(&root.join("b.epub"), "Beta");
+    let db = Db::open(&dir.path().join("lib.db")).unwrap();
+    let id = db.add_library("Books", &root, LibraryKind::Books).unwrap();
+    let covers = dir.path().join("covers");
+    scan_library(&db, &db.library(id).unwrap(), &covers, |_| {}).unwrap();
+    db.set_library_format(id, Some("{series}/{authors} - {title}"))
+        .unwrap();
+    let lib = db.library(id).unwrap();
+
+    let books = db.books(&BookQuery::default()).unwrap();
+    let (a, b) = (&books[0], &books[1]);
+    let edit = |t: &str| BookEdit {
+        title: t.into(),
+        authors: vec!["Author".into()],
+        series: Some("Saga".into()),
+        ..Default::default()
+    };
+    calibrs_core::edit::save_book(&db, a.id, &edit("Same")).unwrap();
+    let moved = db.book(a.id).unwrap();
+    assert_eq!(moved.path, root.join("Saga/Author - Same.epub"));
+    assert!(moved.path.exists() && !a.path.exists());
+
+    // A second book with the same target is refused, not overwritten.
+    calibrs_core::edit::save_book(&db, b.id, &edit("Same")).unwrap();
+    assert_eq!(db.book(b.id).unwrap().path, b.path);
+    assert!(b.path.exists());
+
+    let s = scan_library(&db, &lib, &covers, |_| {}).unwrap();
+    assert_eq!((s.added, s.updated, s.removed), (0, 0, 0));
+}

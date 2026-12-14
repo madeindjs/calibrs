@@ -1,7 +1,8 @@
 //! Batch metadata edits: write into the files, then mirror into the database.
 
 use crate::Result;
-use crate::db::Db;
+use crate::db::{BookQuery, Db};
+use crate::organize;
 use crate::metadata::comic_convert::convert_cbr;
 use crate::metadata::comic_write::write_cbz_meta;
 use crate::metadata::epub_cover::write_epub_cover;
@@ -12,7 +13,7 @@ use crate::thumbs;
 use std::path::Path;
 use std::time::UNIX_EPOCH;
 
-fn file_state(path: &Path) -> Result<(i64, i64)> {
+pub(crate) fn file_state(path: &Path) -> Result<(i64, i64)> {
     let md = std::fs::metadata(path)?;
     let mtime = md
         .modified()
@@ -34,9 +35,28 @@ pub fn save_book(db: &Db, id: Id, edit: &BookEdit) -> Result<()> {
     if rewritten {
         let (mtime, size) = file_state(&book.path)?;
         db.edit_book(id, edit)?;
-        return db.refresh_file_state(id, mtime, size);
+        db.refresh_file_state(id, mtime, size)?;
+    } else {
+        db.edit_book(id, edit)?;
     }
-    db.edit_book(id, edit)
+    // The metadata is saved; failing to move the file must not undo that.
+    if let Err(e) = organize::move_book(db, id) {
+        tracing::warn!("organizing book {id}: {e}");
+    }
+    Ok(())
+}
+
+/// Move every book of a library to where its format says. Each one succeeds
+/// or fails on its own.
+pub fn organize_library(db: &Db, library_id: Id) -> Result<Vec<(Id, Result<bool>)>> {
+    let books = db.books(&BookQuery {
+        library_id: Some(library_id),
+        ..Default::default()
+    })?;
+    Ok(books
+        .iter()
+        .map(|b| (b.id, organize::move_book(db, b.id)))
+        .collect())
 }
 
 /// Save many books. Each one succeeds or fails on its own.

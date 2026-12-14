@@ -48,6 +48,7 @@ impl Route {
 
 #[derive(Debug, Clone)]
 pub enum Message {
+    DockIcon,
     Navigate(Route),
     Back,
     Scrolled(Viewport),
@@ -286,7 +287,9 @@ impl App {
         // Pick up changes made while the app was closed.
         let ids: Vec<Id> = app.libraries.iter().map(|l| l.id).collect();
         let tasks = ids.into_iter().map(|id| app.start_scan(id));
-        let task = Task::batch(tasks.collect::<Vec<_>>());
+        // The Dock icon must be set once the window exists: winit resets it while launching.
+        let dock = iced::window::oldest().and_then(|_| Task::done(Message::DockIcon));
+        let task = Task::batch(tasks.chain(std::iter::once(dock)).collect::<Vec<_>>());
         (app, task)
     }
 
@@ -498,6 +501,7 @@ impl App {
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
         match message {
+            Message::DockIcon => crate::dock::set_icon(include_bytes!("../../../assets/logo.png")),
             Message::Navigate(route) => return self.navigate(route),
             Message::Back => {
                 if let Some(route) = self.history.pop() {

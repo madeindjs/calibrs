@@ -1,4 +1,5 @@
 mod app;
+mod dock;
 mod table;
 mod theme;
 mod views;
@@ -18,7 +19,11 @@ fn main() -> iced::Result {
         .title(App::title)
         .theme(|_: &App| theme::theme())
         .subscription(App::subscription)
-        .window_size((1280.0, 820.0))
+        .window(iced::window::Settings {
+            size: iced::Size::new(1280.0, 820.0),
+            icon: iced::window::icon::from_file_data(include_bytes!("../../../assets/logo.png"), None).ok(),
+            ..Default::default()
+        })
         .centered()
         .run()
 }

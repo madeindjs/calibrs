@@ -57,8 +57,8 @@ fn edit_form<'a>(form: &'a EditForm, book: &Book) -> Element<'a, Message> {
         } else {
             "Edited metadata is kept in the database only and is not overwritten by rescans."
         })
-            .size(12)
-            .color(theme::MUTED),
+        .size(12)
+        .color(theme::MUTED),
         cover_button,
         row![
             button(text("Save"))
@@ -106,7 +106,7 @@ fn details(book: &Book) -> Element<'_, Message> {
         title = title.push(row(authors).spacing(4));
     }
 
-    let actions = row![
+    let mut actions = row![
         button(text("▶  Read"))
             .on_press(Message::OpenBook(book.id))
             .padding([8, 22])
@@ -126,6 +126,14 @@ fn details(book: &Book) -> Element<'_, Message> {
     ]
     .spacing(10)
     .align_y(Alignment::Center);
+    if book.format == Format::Cbr {
+        actions = actions.push(
+            button(text("Convert to CBZ"))
+                .on_press(Message::ConvertBook(book.id))
+                .padding([8, 16])
+                .style(theme::secondary),
+        );
+    }
 
     let mut meta = column![
         field("Format", book.format.label().to_owned()),

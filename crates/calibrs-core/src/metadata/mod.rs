@@ -2,6 +2,7 @@
 //! missing information is simply left empty.
 
 pub mod comic;
+pub mod comic_convert;
 pub mod comic_write;
 pub mod epub;
 pub mod epub_cover;

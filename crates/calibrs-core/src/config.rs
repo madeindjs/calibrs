@@ -50,6 +50,8 @@ pub struct Config {
     pub watch: bool,
     /// Flag EPUB 2 books on their cover and offer to upgrade them to EPUB 3.
     pub propose_epub3: bool,
+    /// Flag CBR books on their cover and offer to convert them to CBZ.
+    pub propose_cbz: bool,
     /// Columns shown in the metadata table (empty = defaults).
     pub table_columns: Vec<String>,
 }
@@ -61,6 +63,7 @@ impl Default for Config {
             card_width: 170.0,
             watch: true,
             propose_epub3: false,
+            propose_cbz: false,
             table_columns: Vec::new(),
         }
     }

@@ -65,6 +65,16 @@ pub fn view(app: &App) -> Element<'_, Message> {
         .style(theme::secondary),
     );
 
+    let has_cbr = series.convertible_count > 0;
+    if has_cbr {
+        actions = actions.push(
+            button(text("Convert CBR to CBZ"))
+                .on_press(Message::ConvertSeries(series.id))
+                .padding([8, 18])
+                .style(theme::secondary),
+        );
+    }
+
     let library = app.library_name(series.library_id).unwrap_or_default();
     let mut info = column![
         text(&series.name).size(30),

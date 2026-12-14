@@ -2,6 +2,7 @@
 
 use crate::Result;
 use crate::db::Db;
+use crate::metadata::comic_convert::convert_cbr;
 use crate::metadata::comic_write::write_cbz_meta;
 use crate::metadata::epub_cover::write_epub_cover;
 use crate::metadata::epub_upgrade::upgrade_epub;
@@ -78,4 +79,30 @@ pub fn upgrade_book(db: &Db, id: Id) -> Result<bool> {
 /// Upgrade many books. Each one succeeds or fails on its own.
 pub fn upgrade_batch(db: &Db, ids: &[Id]) -> Vec<(Id, Result<bool>)> {
     ids.iter().map(|id| (*id, upgrade_book(db, *id))).collect()
+}
+
+/// Convert one CBR into a CBZ (the only comic format we can write metadata
+/// into). The book keeps its id; the CBR is deleted once the database points
+/// at the CBZ. Returns `false` when the book is not a CBR.
+pub fn convert_book(db: &Db, id: Id) -> Result<bool> {
+    let book = db.book(id)?;
+    if book.format != Format::Cbr {
+        return Ok(false);
+    }
+    let target = convert_cbr(&book.path)?;
+    let moved = file_state(&target)
+        .and_then(|(mtime, size)| db.set_book_file(id, &target, Format::Cbz, mtime, size));
+    if let Err(e) = moved {
+        let _ = std::fs::remove_file(&target);
+        return Err(e);
+    }
+    if let Err(e) = std::fs::remove_file(&book.path) {
+        tracing::warn!("removing {}: {e}", book.path.display());
+    }
+    Ok(true)
+}
+
+/// Convert many books. Each one succeeds or fails on its own.
+pub fn convert_batch(db: &Db, ids: &[Id]) -> Vec<(Id, Result<bool>)> {
+    ids.iter().map(|id| (*id, convert_book(db, *id))).collect()
 }

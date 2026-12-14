@@ -121,6 +121,8 @@ pub struct Series {
     pub read_count: i64,
     /// Books that are EPUB 2 (or older) and could be upgraded.
     pub upgradable_count: i64,
+    /// Books that are CBR and could be converted to CBZ.
+    pub convertible_count: i64,
     pub locked: bool,
 }
 

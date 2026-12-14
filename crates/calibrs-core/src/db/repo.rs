@@ -90,6 +90,7 @@ fn series_from_row(r: &Row) -> rusqlite::Result<Series> {
         book_count: r.get(6)?,
         read_count: r.get(7)?,
         upgradable_count: r.get(8)?,
+        convertible_count: r.get(9)?,
     })
 }
 
@@ -425,7 +426,8 @@ impl Db {
                 (SELECT count(*) FROM books b WHERE b.series_id = s.id),
                 (SELECT count(*) FROM books b WHERE b.series_id = s.id AND b.read_status = 'read'),
                 (SELECT count(*) FROM books b WHERE b.series_id = s.id AND b.format = 'epub'
-                   AND b.epub_version NOT LIKE '3%')
+                   AND b.epub_version NOT LIKE '3%'),
+                (SELECT count(*) FROM books b WHERE b.series_id = s.id AND b.format = 'cbr')
              FROM series s"
         )
     }
@@ -551,6 +553,23 @@ impl Db {
         self.conn.execute(
             "UPDATE books SET cover_path = ?2 WHERE id = ?1",
             params![id, path_to_sql(cover)],
+        )?;
+        Ok(())
+    }
+
+    /// Point a book at a new file (after we converted it), keeping its id so
+    /// read status and edits survive.
+    pub fn set_book_file(
+        &self,
+        id: Id,
+        path: &Path,
+        format: Format,
+        mtime: i64,
+        size: i64,
+    ) -> Result<()> {
+        self.conn.execute(
+            "UPDATE books SET path = ?2, format = ?3, mtime = ?4, size = ?5 WHERE id = ?1",
+            params![id, path_to_sql(path), format.as_str(), mtime, size],
         )?;
         Ok(())
     }

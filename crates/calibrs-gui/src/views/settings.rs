@@ -143,9 +143,6 @@ pub fn view(app: &App) -> Element<'_, Message> {
         toggler(app.config.watch)
             .label("Rescan automatically when files change")
             .on_toggle(Message::ToggleWatch),
-        toggler(app.config.propose_epub3)
-            .label("Propose EPUB 3 migration (flag EPUB 2 books on their cover)")
-            .on_toggle(Message::ToggleProposeEpub3),
         row![
             button(text("Rescan all libraries").size(13))
                 .on_press(Message::RescanAll)
@@ -160,10 +157,24 @@ pub fn view(app: &App) -> Element<'_, Message> {
     ]
     .spacing(12);
 
+    let formats = column![
+        text("Flag books in older or read-only formats on their cover and offer to migrate them to a format whose metadata we can write.")
+            .size(12)
+            .color(theme::MUTED),
+        toggler(app.config.propose_epub3)
+            .label("Propose EPUB 3 migration (flag EPUB 2 books on their cover)")
+            .on_toggle(Message::ToggleProposeEpub3),
+        toggler(app.config.propose_cbz)
+            .label("Propose CBZ migration (flag CBR books on their cover)")
+            .on_toggle(Message::ToggleProposeCbz),
+    ]
+    .spacing(12);
+
     scrollable(
         column![
             card("Libraries", libraries(app)),
             card("External readers", readers(app)),
+            card("Ebooks format", formats),
             card("General", general)
         ]
         .spacing(16)

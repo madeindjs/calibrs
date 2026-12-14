@@ -65,6 +65,10 @@ pub enum Message {
     UpgradeBook(Id),
     UpgradeSeries(Id),
     EpubsUpgraded(Vec<Result<bool, String>>),
+    ToggleProposeCbz(bool),
+    ConvertBook(Id),
+    ConvertSeries(Id),
+    CbrsConverted(Vec<Result<bool, String>>),
 
     StartEdit,
     EditField(EditField, String),
@@ -348,6 +352,31 @@ impl App {
         )
     }
 
+    /// Convert CBR files to CBZ on a background thread.
+    fn start_convert(&mut self, ids: Vec<Id>) -> Task<Message> {
+        if self.upgrading || ids.is_empty() {
+            return Task::none();
+        }
+        self.upgrading = true;
+        self.status = Some(format!("Converting {} book(s) to CBZ…", ids.len()));
+        let db_path = self.paths.db.clone();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        std::thread::spawn(move || {
+            let results = match Db::open(&db_path) {
+                Ok(db) => edit::convert_batch(&db, &ids)
+                    .into_iter()
+                    .map(|(_, r)| r.map_err(|e| e.to_string()))
+                    .collect(),
+                Err(e) => ids.iter().map(|_| Err(e.to_string())).collect(),
+            };
+            let _ = tx.send(results);
+        });
+        Task::perform(
+            async move { rx.await.unwrap_or_default() },
+            Message::CbrsConverted,
+        )
+    }
+
     fn reload_libraries(&mut self) {
         if let Ok(db) = &self.db {
             let r = db.libraries();
@@ -360,7 +389,7 @@ impl App {
     /// Reload the data shown by the current route.
     fn reload(&mut self) {
         let Ok(db) = &self.db else { return };
-        let propose = self.config.propose_epub3;
+        let propose = (self.config.propose_epub3, self.config.propose_cbz);
         let search = Some(self.search.trim().to_owned()).filter(|s| !s.is_empty());
         let result: calibrs_core::Result<()> = (|| {
             match &self.route {
@@ -597,6 +626,42 @@ impl App {
                     .map(|b| b.id)
                     .collect();
                 return self.start_upgrade(ids);
+            }
+            Message::ConvertBook(id) => return self.start_convert(vec![id]),
+            Message::ConvertSeries(id) => {
+                let Ok(db) = &self.db else {
+                    return Task::none();
+                };
+                let r = db.books(&BookQuery {
+                    series_id: Some(id),
+                    ..Default::default()
+                });
+                let Some(books) = self.report(r) else {
+                    return Task::none();
+                };
+                let ids = books
+                    .iter()
+                    .filter(|b| b.format == Format::Cbr)
+                    .map(|b| b.id)
+                    .collect();
+                return self.start_convert(ids);
+            }
+            Message::CbrsConverted(results) => {
+                self.upgrading = false;
+                let converted = results.iter().filter(|r| matches!(r, Ok(true))).count();
+                let failed = results.iter().filter(|r| r.is_err()).count();
+                for e in results.iter().filter_map(|r| r.as_ref().err()) {
+                    tracing::error!("converting to CBZ: {e}");
+                }
+                let mut msg = format!(
+                    "Converted {converted} book{} to CBZ",
+                    if converted == 1 { "" } else { "s" }
+                );
+                if failed > 0 {
+                    msg.push_str(&format!(", {failed} failed (see logs)"));
+                }
+                self.status = Some(msg);
+                self.reload();
             }
             Message::EpubsUpgraded(results) => {
                 self.upgrading = false;
@@ -853,6 +918,11 @@ impl App {
                 self.config.watch = on;
                 self.save_config();
             }
+            Message::ToggleProposeCbz(on) => {
+                self.config.propose_cbz = on;
+                self.save_config();
+                self.reload();
+            }
             Message::ToggleProposeEpub3(on) => {
                 self.config.propose_epub3 = on;
                 self.save_config();
@@ -899,7 +969,7 @@ fn watch_stream(roots: &Vec<(Id, PathBuf)>) -> impl iced::futures::Stream<Item =
     })
 }
 
-pub fn series_card(s: Series, propose_epub3: bool) -> Card {
+pub fn series_card(s: Series, (propose_epub3, propose_cbz): (bool, bool)) -> Card {
     let count = if s.book_count == 1 {
         "1 book".to_owned()
     } else {
@@ -926,6 +996,9 @@ pub fn series_card(s: Series, propose_epub3: bool) -> Card {
     if propose_epub3 && s.upgradable_count > 0 {
         menu.push(("Upgrade to EPUB 3".to_owned(), Message::UpgradeSeries(s.id)));
     }
+    if propose_cbz && s.convertible_count > 0 {
+        menu.push(("Convert to CBZ".to_owned(), Message::ConvertSeries(s.id)));
+    }
     Card {
         progress: (s.book_count > 0).then(|| s.read_count as f32 / s.book_count as f32),
         read: all_read,
@@ -940,7 +1013,7 @@ pub fn series_card(s: Series, propose_epub3: bool) -> Card {
     }
 }
 
-pub fn book_card(b: Book, propose_epub3: bool) -> Card {
+pub fn book_card(b: Book, (propose_epub3, propose_cbz): (bool, bool)) -> Card {
     let subtitle = if b.authors.is_empty() {
         b.series_name.clone()
     } else {
@@ -981,10 +1054,18 @@ pub fn book_card(b: Book, propose_epub3: bool) -> Card {
     if upgradable {
         menu.push(("Upgrade to EPUB 3".to_owned(), Message::UpgradeBook(b.id)));
     }
+    let convertible = propose_cbz && b.format == Format::Cbr;
+    if convertible {
+        menu.push(("Convert to CBZ".to_owned(), Message::ConvertBook(b.id)));
+    }
     menu.push(("Show in folder".to_owned(), Message::RevealBook(b.id)));
     Card {
         badge: b.number_label(),
-        pill: upgradable.then(|| "epub v2".to_owned()),
+        pill: if upgradable {
+            Some("epub v2".to_owned())
+        } else {
+            convertible.then(|| "cbr".to_owned())
+        },
         read,
         progress: None,
         title: b.title,
@@ -1038,17 +1119,40 @@ mod tests {
     #[test]
     fn book_context_menu_toggles_read_status() {
         assert_eq!(
-            status_toggle(&book_card(book(ReadStatus::Unread), false)),
+            status_toggle(&book_card(book(ReadStatus::Unread), (false, false))),
             Some(ReadStatus::Read)
         );
         assert_eq!(
-            status_toggle(&book_card(book(ReadStatus::Reading), false)),
+            status_toggle(&book_card(book(ReadStatus::Reading), (false, false))),
             Some(ReadStatus::Read)
         );
         assert_eq!(
-            status_toggle(&book_card(book(ReadStatus::Read), false)),
+            status_toggle(&book_card(book(ReadStatus::Read), (false, false))),
             Some(ReadStatus::Unread)
         );
+    }
+
+    #[test]
+    fn cbz_conversion_is_only_proposed_for_cbr() {
+        let has_convert = |c: &Card| {
+            c.menu
+                .iter()
+                .any(|(_, m)| matches!(m, Message::ConvertBook(7)))
+        };
+        let mut cbr = book(ReadStatus::Unread);
+        cbr.format = Format::Cbr;
+        cbr.epub_version = None;
+        let on = book_card(cbr.clone(), (false, true));
+        assert!(has_convert(&on));
+        assert_eq!(on.pill.as_deref(), Some("cbr"));
+
+        let off = book_card(cbr, (true, false));
+        assert!(!has_convert(&off) && off.pill.is_none());
+
+        let mut cbz = book(ReadStatus::Unread);
+        cbz.format = Format::Cbz;
+        let c = book_card(cbz, (false, true));
+        assert!(!has_convert(&c) && c.pill.is_none());
     }
 
     #[test]
@@ -1058,29 +1162,29 @@ mod tests {
                 .iter()
                 .any(|(_, m)| matches!(m, Message::UpgradeBook(7)))
         };
-        let v2 = book_card(book(ReadStatus::Unread), true);
+        let v2 = book_card(book(ReadStatus::Unread), (true, false));
         assert!(has_upgrade(&v2));
         assert_eq!(v2.pill.as_deref(), Some("epub v2"));
 
-        let off = book_card(book(ReadStatus::Unread), false);
+        let off = book_card(book(ReadStatus::Unread), (false, false));
         assert!(!has_upgrade(&off) && off.pill.is_none());
 
         for version in [Some("3.0"), None] {
             let mut b = book(ReadStatus::Unread);
             b.epub_version = version.map(Into::into);
-            let c = book_card(b, true);
+            let c = book_card(b, (true, false));
             assert!(!has_upgrade(&c) && c.pill.is_none(), "{version:?}");
         }
         let mut cbz = book(ReadStatus::Unread);
         cbz.format = Format::Cbz;
-        assert!(book_card(cbz, true).pill.is_none());
+        assert!(book_card(cbz, (true, false)).pill.is_none());
     }
 
     #[test]
     fn book_context_menu_actions() {
         let mut b = book(ReadStatus::Unread);
         b.series_id = Some(3);
-        let card = book_card(b, false);
+        let card = book_card(b, (false, false));
         let has = |pred: &dyn Fn(&Message) -> bool| card.menu.iter().any(|(_, m)| pred(m));
         assert!(has(&|m| matches!(m, Message::OpenBook(7))));
         assert!(has(&|m| matches!(m, Message::RevealBook(7))));
@@ -1097,7 +1201,7 @@ mod tests {
             Message::SetReadStatus(7, ReadStatus::Reading)
         )));
 
-        let card = book_card(book(ReadStatus::Reading), false);
+        let card = book_card(book(ReadStatus::Reading), (false, false));
         assert!(
             !card
                 .menu

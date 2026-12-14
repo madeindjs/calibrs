@@ -25,6 +25,8 @@ pub struct Card {
     pub subtitle: Option<String>,
     pub cover: Option<PathBuf>,
     pub badge: Option<String>,
+    /// Small call-to-action pill in the bottom-right corner (e.g. "epub v2").
+    pub pill: Option<String>,
     /// Fraction read (series) — drawn as a bar under the cover.
     pub progress: Option<f32>,
     pub read: bool,
@@ -107,6 +109,18 @@ fn cover<'a>(card: &'a Card, width: f32) -> Element<'a, Message> {
         );
     }
     layers = layers.push(top);
+    if let Some(pill) = &card.pill {
+        layers = layers.push(column![
+            Space::new().height(Length::Fill),
+            row![
+                Space::new().width(Length::Fill),
+                container(text(pill).size(11))
+                    .padding([2, 8])
+                    .style(theme::pill)
+            ]
+            .padding(6),
+        ]);
+    }
     if let Some(p) = card.progress.filter(|p| *p > 0.0) {
         let bar = row![
             container(Space::new())

@@ -61,6 +61,9 @@ pub enum Message {
     RevealBook(Id),
     SetReadStatus(Id, ReadStatus),
     SetSeriesRead(Id, ReadStatus),
+    UpgradeBook(Id),
+    UpgradeSeries(Id),
+    EpubsUpgraded(Vec<Result<bool, String>>),
 
     StartEdit,
     EditField(EditField, String),
@@ -88,6 +91,7 @@ pub enum Message {
     RemoveLibrary(Id),
     ConfirmRemove(Option<Id>),
     Rescan(Id),
+    ToggleProposeEpub3(bool),
     RescanAll,
     Scan(Id, Result<ScanEvent, String>),
     FsChanged(Id),
@@ -225,6 +229,7 @@ pub struct App {
     pub edit: Option<EditForm>,
     pub table: TableState,
 
+    pub upgrading: bool,
     pub new_library: NewLibrary,
     pub confirm_remove: Option<Id>,
     pub scanning: HashMap<Id, ScanProgress>,
@@ -267,6 +272,7 @@ impl App {
             book: None,
             edit: None,
             table: TableState::default(),
+            upgrading: false,
             new_library: NewLibrary::default(),
             confirm_remove: None,
             scanning: HashMap::new(),
@@ -311,6 +317,31 @@ impl App {
             Err(e) => {
                 tracing::error!("{e}");
                 self.status = Some(format!("Error: {e}"));
+    /// Upgrade EPUB files to EPUB 3 on a background thread.
+    fn start_upgrade(&mut self, ids: Vec<Id>) -> Task<Message> {
+        if self.upgrading || ids.is_empty() {
+            return Task::none();
+        }
+        self.upgrading = true;
+        self.status = Some(format!("Upgrading {} book(s) to EPUB 3…", ids.len()));
+        let db_path = self.paths.db.clone();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        std::thread::spawn(move || {
+            let results = match Db::open(&db_path) {
+                Ok(db) => edit::upgrade_batch(&db, &ids)
+                    .into_iter()
+                    .map(|(_, r)| r.map_err(|e| e.to_string()))
+                    .collect(),
+                Err(e) => ids.iter().map(|_| Err(e.to_string())).collect(),
+            };
+            let _ = tx.send(results);
+        });
+        Task::perform(
+            async move { rx.await.unwrap_or_default() },
+            Message::EpubsUpgraded,
+        )
+    }
+
                 None
             }
         }
@@ -323,6 +354,7 @@ impl App {
                 self.libraries = libs;
             }
         }
+        let propose = self.config.propose_epub3;
     }
 
     /// Reload the data shown by the current route.
@@ -333,7 +365,10 @@ impl App {
             match &self.route {
                 Route::Series(library) => {
                     let series = db.series_list(*library, search.as_deref(), self.sort)?;
-                    self.cards = series.into_iter().map(series_card).collect();
+                    self.cards = series
+                        .into_iter()
+                        .map(|s| series_card(s, propose))
+                        .collect();
                 }
                 Route::Books { library, author } => {
                     let q = BookQuery {
@@ -343,7 +378,11 @@ impl App {
                         sort: self.sort,
                         ..Default::default()
                     };
-                    self.cards = db.books(&q)?.into_iter().map(book_card).collect();
+                    self.cards = db
+                        .books(&q)?
+                        .into_iter()
+                        .map(|b| book_card(b, propose))
+                        .collect();
                 }
                 Route::Authors(library) => self.authors = db.authors(*library)?,
                 Route::SeriesDetail(id) => {
@@ -352,7 +391,11 @@ impl App {
                         series_id: Some(*id),
                         ..Default::default()
                     };
-                    self.series_books = db.books(&q)?.into_iter().map(book_card).collect();
+                    self.series_books = db
+                        .books(&q)?
+                        .into_iter()
+                        .map(|b| book_card(b, propose))
+                        .collect();
                 }
                 Route::BookDetail(id) => self.book = Some(db.book(*id)?),
                 Route::Table(library) => {
@@ -529,6 +572,47 @@ impl App {
             Message::SetSeriesRead(id, status) => {
                 if let Ok(db) = &self.db {
                     let r = db.set_series_read_status(id, status);
+            Message::UpgradeBook(id) => return self.start_upgrade(vec![id]),
+            Message::UpgradeSeries(id) => {
+                let Ok(db) = &self.db else {
+                    return Task::none();
+                };
+                let r = db.books(&BookQuery {
+                    series_id: Some(id),
+                    ..Default::default()
+                });
+                let Some(books) = self.report(r) else {
+                    return Task::none();
+                };
+                let ids = books
+                    .iter()
+                    .filter(|b| b.format == Format::Epub)
+                    .map(|b| b.id)
+                    .collect();
+                return self.start_upgrade(ids);
+            }
+            Message::EpubsUpgraded(results) => {
+                self.upgrading = false;
+                let upgraded = results.iter().filter(|r| matches!(r, Ok(true))).count();
+                let failed = results.iter().filter(|r| r.is_err()).count();
+                for e in results.iter().filter_map(|r| r.as_ref().err()) {
+                    tracing::error!("upgrading to EPUB 3: {e}");
+                }
+                let skipped = results.len() - upgraded - failed;
+                let mut msg = format!(
+                    "Upgraded {upgraded} book{} to EPUB 3",
+                    if upgraded == 1 { "" } else { "s" }
+                );
+                if skipped > 0 {
+                    msg.push_str(&format!(", {skipped} already EPUB 3"));
+                }
+                if failed > 0 {
+                    msg.push_str(&format!(", {failed} failed (see logs)"));
+                }
+                self.status = Some(msg);
+                self.reload();
+            }
+
                     self.report(r);
                     self.reload();
                 }
@@ -716,6 +800,11 @@ impl App {
                 if command.trim().is_empty() {
                     self.config.readers.remove(format.as_str());
                 } else {
+            Message::ToggleProposeEpub3(on) => {
+                self.config.propose_epub3 = on;
+                self.save_config();
+                self.reload();
+            }
                     self.config
                         .readers
                         .insert(format.as_str().to_owned(), command);
@@ -767,20 +856,23 @@ fn watch_stream(roots: &Vec<(Id, PathBuf)>) -> impl iced::futures::Stream<Item =
     })
 }
 
-pub fn series_card(s: Series) -> Card {
+pub fn series_card(s: Series, propose_epub3: bool) -> Card {
     let count = if s.book_count == 1 {
         "1 book".to_owned()
     } else {
         format!("{} books", s.book_count)
     };
     let all_read = s.book_count > 0 && s.read_count == s.book_count;
-    let menu = vec![
+    let mut menu = vec![
         (
             "Open".to_owned(),
             Message::Navigate(Route::SeriesDetail(s.id)),
         ),
         if all_read {
             (
+    if propose_epub3 && s.upgradable_count > 0 {
+        menu.push(("Upgrade to EPUB 3".to_owned(), Message::UpgradeSeries(s.id)));
+    }
                 "Mark all as unread".to_owned(),
                 Message::SetSeriesRead(s.id, ReadStatus::Unread),
             )
@@ -788,6 +880,7 @@ pub fn series_card(s: Series) -> Card {
             (
                 "Mark all as read".to_owned(),
                 Message::SetSeriesRead(s.id, ReadStatus::Read),
+        pill: None,
             )
         },
     ];
@@ -804,7 +897,7 @@ pub fn series_card(s: Series) -> Card {
     }
 }
 
-pub fn book_card(b: Book) -> Card {
+pub fn book_card(b: Book, propose_epub3: bool) -> Card {
     let subtitle = if b.authors.is_empty() {
         b.series_name.clone()
     } else {
@@ -831,9 +924,14 @@ pub fn book_card(b: Book) -> Card {
             Message::SetReadStatus(b.id, ReadStatus::Reading),
         ));
     }
+    let upgradable = propose_epub3 && b.epub_upgradable();
+    if upgradable {
+        menu.push(("Upgrade to EPUB 3".to_owned(), Message::UpgradeBook(b.id)));
+    }
     menu.push((
         "Details".to_owned(),
         Message::Navigate(Route::BookDetail(b.id)),
+        pill: upgradable.then(|| "epub v2".to_owned()),
     ));
     if let Some(series_id) = b.series_id {
         menu.push((
@@ -873,6 +971,7 @@ mod tests {
             authors: vec![],
             series_index: None,
             volume: None,
+            epub_version: Some("2.0".into()),
             chapter: None,
             description: None,
             language: None,
@@ -896,15 +995,40 @@ mod tests {
     #[test]
     fn book_context_menu_toggles_read_status() {
         assert_eq!(
-            status_toggle(&book_card(book(ReadStatus::Unread))),
+            status_toggle(&book_card(book(ReadStatus::Unread), false)),
+            Some(ReadStatus::Read)
+        );
+    #[test]
+    fn epub3_upgrade_is_only_proposed_for_epub2() {
+        let has_upgrade = |c: &Card| {
+            c.menu
+                .iter()
+                .any(|(_, m)| matches!(m, Message::UpgradeBook(7)))
+        };
+        let v2 = book_card(book(ReadStatus::Unread), true);
+        assert!(has_upgrade(&v2));
+        assert_eq!(v2.pill.as_deref(), Some("epub v2"));
+
+        let off = book_card(book(ReadStatus::Unread), false);
+        assert!(!has_upgrade(&off) && off.pill.is_none());
+
+        for version in [Some("3.0"), None] {
+            let mut b = book(ReadStatus::Unread);
+            b.epub_version = version.map(Into::into);
+            let c = book_card(b, true);
+            assert!(!has_upgrade(&c) && c.pill.is_none(), "{version:?}");
+        }
+        let mut cbz = book(ReadStatus::Unread);
+        cbz.format = Format::Cbz;
+        assert!(book_card(cbz, true).pill.is_none());
+    }
+
+        assert_eq!(
+            status_toggle(&book_card(book(ReadStatus::Reading), false)),
             Some(ReadStatus::Read)
         );
         assert_eq!(
-            status_toggle(&book_card(book(ReadStatus::Reading))),
-            Some(ReadStatus::Read)
-        );
-        assert_eq!(
-            status_toggle(&book_card(book(ReadStatus::Read))),
+            status_toggle(&book_card(book(ReadStatus::Read), false)),
             Some(ReadStatus::Unread)
         );
     }
@@ -913,7 +1037,7 @@ mod tests {
     fn book_context_menu_actions() {
         let mut b = book(ReadStatus::Unread);
         b.series_id = Some(3);
-        let card = book_card(b);
+        let card = book_card(b, false);
         let has = |pred: &dyn Fn(&Message) -> bool| card.menu.iter().any(|(_, m)| pred(m));
         assert!(has(&|m| matches!(m, Message::OpenBook(7))));
         assert!(has(&|m| matches!(m, Message::RevealBook(7))));
@@ -930,7 +1054,7 @@ mod tests {
             Message::SetReadStatus(7, ReadStatus::Reading)
         )));
 
-        let card = book_card(book(ReadStatus::Reading));
+        let card = book_card(book(ReadStatus::Reading), false);
         assert!(
             !card
                 .menu

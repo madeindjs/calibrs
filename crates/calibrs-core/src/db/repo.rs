@@ -38,7 +38,8 @@ const BOOK_COLUMNS: &str = "
     b.published_at, b.page_count, b.cover_path, b.read_status, b.added_at, b.meta_locked,
     (SELECT group_concat(name, char(31)) FROM (
         SELECT a.name FROM book_authors ba JOIN authors a ON a.id = ba.author_id
-        WHERE ba.book_id = b.id ORDER BY ba.position)) AS authors";
+        WHERE ba.book_id = b.id ORDER BY ba.position)) AS authors,
+    b.epub_version";
 
 const SERIES_ORDER: &str =
     "b.series_index IS NULL, b.series_index, b.chapter IS NULL, b.chapter, b.title COLLATE natsort";
@@ -71,6 +72,7 @@ fn book_from_row(r: &Row) -> rusqlite::Result<Book> {
         read_status: ReadStatus::parse(&r.get::<_, String>(18)?).unwrap_or_default(),
         added_at: r.get(19)?,
         meta_locked: r.get(20)?,
+        epub_version: r.get(22)?,
         authors: authors
             .map(|a| a.split('\u{1f}').map(str::to_owned).collect())
             .unwrap_or_default(),
@@ -87,6 +89,7 @@ fn series_from_row(r: &Row) -> rusqlite::Result<Series> {
         cover_path: r.get::<_, Option<String>>(5)?.map(PathBuf::from),
         book_count: r.get(6)?,
         read_count: r.get(7)?,
+        upgradable_count: r.get(8)?,
     })
 }
 
@@ -184,9 +187,12 @@ impl Db {
 
     /// Known files of a library: path -> (mtime, size).
     pub fn file_states(&self, library_id: Id) -> Result<HashMap<PathBuf, (i64, i64)>> {
-        let mut st = self
-            .conn
-            .prepare("SELECT path, mtime, size FROM books WHERE library_id = ?1")?;
+        let mut st = self.conn.prepare(
+            "SELECT path,
+                    CASE WHEN format = 'epub' AND epub_version IS NULL THEN -1 ELSE mtime END,
+                    size
+             FROM books WHERE library_id = ?1",
+        )?;
         let rows = st.query_map([library_id], |r| {
             Ok((
                 PathBuf::from(r.get::<_, String>(0)?),
@@ -291,7 +297,8 @@ impl Db {
         if let Some((id, true)) = existing {
             self.conn.execute(
                 "UPDATE books SET format = ?2, size = ?3, mtime = ?4, cover_path = ?5,
-                    page_count = coalesce(?6, page_count), updated_at = unixepoch()
+                    page_count = coalesce(?6, page_count),
+                    epub_version = coalesce(?7, epub_version), updated_at = unixepoch()
                  WHERE id = ?1",
                 params![
                     id,
@@ -299,7 +306,8 @@ impl Db {
                     b.size,
                     b.mtime,
                     cover,
-                    b.meta.page_count
+                    b.meta.page_count,
+                    b.meta.epub_version
                 ],
             )?;
             return Ok(id);
@@ -314,8 +322,8 @@ impl Db {
         self.conn.execute(
             "INSERT INTO books (library_id, series_id, path, format, size, mtime, title,
                 series_index, volume, chapter, description, language, publisher,
-                published_at, page_count, cover_path)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+                published_at, page_count, cover_path, epub_version)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
              ON CONFLICT (path) DO UPDATE SET
                 library_id = excluded.library_id, series_id = excluded.series_id,
                 format = excluded.format, size = excluded.size, mtime = excluded.mtime,
@@ -324,6 +332,7 @@ impl Db {
                 description = excluded.description, language = excluded.language,
                 publisher = excluded.publisher, published_at = excluded.published_at,
                 page_count = excluded.page_count, cover_path = excluded.cover_path,
+                epub_version = excluded.epub_version,
                 updated_at = unixepoch()",
             params![
                 b.library_id,
@@ -342,6 +351,7 @@ impl Db {
                 m.published_at,
                 m.page_count,
                 cover,
+                m.epub_version,
             ],
         )?;
         let id = match existing {
@@ -413,7 +423,9 @@ impl Db {
                 (SELECT b.cover_path FROM books b WHERE b.series_id = s.id
                    AND b.cover_path IS NOT NULL ORDER BY {SERIES_ORDER} LIMIT 1),
                 (SELECT count(*) FROM books b WHERE b.series_id = s.id),
-                (SELECT count(*) FROM books b WHERE b.series_id = s.id AND b.read_status = 'read')
+                (SELECT count(*) FROM books b WHERE b.series_id = s.id AND b.read_status = 'read'),
+                (SELECT count(*) FROM books b WHERE b.series_id = s.id AND b.format = 'epub'
+                   AND b.epub_version NOT LIKE '3%')
              FROM series s"
         )
     }
@@ -535,6 +547,15 @@ impl Db {
         Ok(())
     }
 
+    /// Record the EPUB version after we upgraded the file ourselves.
+    pub fn set_epub_version(&self, id: Id, version: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE books SET epub_version = ?2 WHERE id = ?1",
+            params![id, version],
+        )?;
+        Ok(())
+    }
+
     /// Rename / describe a series and lock it.
     pub fn edit_series(&self, id: Id, name: &str, description: Option<&str>) -> Result<()> {
         self.transaction(|db| {
@@ -592,6 +613,38 @@ mod tests {
             },
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn epub_version_is_tracked() {
+        let (db, lib) = db_with_lib(LibraryKind::Books);
+        let mut v2 = new_book(lib, "/a.epub", "A", Some("S"), None);
+        v2.meta.epub_version = Some("2.0".into());
+        let mut v3 = new_book(lib, "/b.epub", "B", Some("S"), None);
+        v3.meta.epub_version = Some("3.0".into());
+        let id2 = db.upsert_book(&v2).unwrap();
+        let id3 = db.upsert_book(&v3).unwrap();
+        let sid = db.book(id2).unwrap().series_id.unwrap();
+
+        assert!(db.book(id2).unwrap().epub_upgradable());
+        assert!(!db.book(id3).unwrap().epub_upgradable());
+        assert_eq!(db.series(sid).unwrap().upgradable_count, 1);
+
+        db.set_epub_version(id2, "3.0").unwrap();
+        assert!(!db.book(id2).unwrap().epub_upgradable());
+        assert_eq!(db.series(sid).unwrap().upgradable_count, 0);
+    }
+
+    #[test]
+    fn epubs_without_known_version_are_rescanned() {
+        let (db, lib) = db_with_lib(LibraryKind::Books);
+        let mut b = new_book(lib, "/a.epub", "A", None, None);
+        b.format = Some(Format::Epub);
+        db.upsert_book(&b).unwrap();
+        assert_eq!(db.file_states(lib).unwrap()[Path::new("/a.epub")].0, -1);
+        b.meta.epub_version = Some("2.0".into());
+        db.upsert_book(&b).unwrap();
+        assert_eq!(db.file_states(lib).unwrap()[Path::new("/a.epub")].0, 1);
     }
 
     #[test]

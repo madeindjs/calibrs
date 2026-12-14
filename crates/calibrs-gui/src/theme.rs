@@ -74,6 +74,18 @@ pub fn badge(_: &Theme) -> container::Style {
     }
 }
 
+pub fn pill(_: &Theme) -> container::Style {
+    container::Style {
+        background: Some(color!(0xe0a030).into()),
+        border: Border {
+            radius: 10.0.into(),
+            ..Default::default()
+        },
+        text_color: Some(color!(0x1a1204)),
+        ..Default::default()
+    }
+}
+
 pub fn read_badge(_: &Theme) -> container::Style {
     container::Style {
         background: Some(ACCENT.into()),

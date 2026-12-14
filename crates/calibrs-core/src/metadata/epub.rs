@@ -43,7 +43,7 @@ fn percent_decode(s: &str) -> String {
 }
 
 /// Resolve `href` relative to the directory of the OPF file inside the zip.
-fn resolve(opf_path: &str, href: &str) -> String {
+pub(crate) fn resolve(opf_path: &str, href: &str) -> String {
     let href = percent_decode(href.split('#').next().unwrap_or(href));
     let mut parts: Vec<&str> = match opf_path.rsplit_once('/') {
         Some((dir, _)) => dir.split('/').collect(),
@@ -73,7 +73,10 @@ pub(crate) fn rootfile(container: &str) -> Result<String> {
 /// Parsed OPF: metadata plus the zip path of the cover image, if any.
 pub(crate) fn parse_opf(xml: &str, opf_path: &str) -> Result<(BookMeta, Option<String>)> {
     let doc = roxmltree::Document::parse(xml)?;
-    let mut meta = BookMeta::default();
+    let mut meta = BookMeta {
+        epub_version: doc.root_element().attribute("version").and_then(non_empty),
+        ..Default::default()
+    };
     let mut cover_id: Option<String> = None;
     let mut collection: Option<(Option<String>, String)> = None; // (id, name)
     let mut refines: HashMap<String, Vec<(String, String)>> = HashMap::new();

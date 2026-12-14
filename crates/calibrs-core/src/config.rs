@@ -48,6 +48,8 @@ pub struct Config {
     pub card_width: f32,
     /// Rescan libraries automatically when files change on disk.
     pub watch: bool,
+    /// Flag EPUB 2 books on their cover and offer to upgrade them to EPUB 3.
+    pub propose_epub3: bool,
     /// Columns shown in the metadata table (empty = defaults).
     pub table_columns: Vec<String>,
 }
@@ -58,6 +60,7 @@ impl Default for Config {
             readers: BTreeMap::new(),
             card_width: 170.0,
             watch: true,
+            propose_epub3: false,
             table_columns: Vec::new(),
         }
     }

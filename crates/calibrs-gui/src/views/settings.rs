@@ -143,6 +143,9 @@ pub fn view(app: &App) -> Element<'_, Message> {
         toggler(app.config.watch)
             .label("Rescan automatically when files change")
             .on_toggle(Message::ToggleWatch),
+        toggler(app.config.propose_epub3)
+            .label("Propose EPUB 3 migration (flag EPUB 2 books on their cover)")
+            .on_toggle(Message::ToggleProposeEpub3),
         row![
             button(text("Rescan all libraries").size(13))
                 .on_press(Message::RescanAll)

@@ -2,6 +2,7 @@
 
 use crate::Result;
 use crate::db::Db;
+use crate::metadata::epub_upgrade::upgrade_epub;
 use crate::metadata::epub_write::write_epub_meta;
 use crate::model::{BookEdit, Format, Id};
 use std::path::Path;
@@ -35,4 +36,22 @@ pub fn save_batch(db: &Db, edits: &[(Id, BookEdit)]) -> Vec<(Id, Result<()>)> {
         .iter()
         .map(|(id, edit)| (*id, save_book(db, *id, edit)))
         .collect()
+}
+
+/// Upgrade one EPUB to EPUB 3. Returns `false` when it needed no change
+/// (already EPUB 3, or not an EPUB).
+pub fn upgrade_book(db: &Db, id: Id) -> Result<bool> {
+    let book = db.book(id)?;
+    if book.format != Format::Epub || !upgrade_epub(&book.path)? {
+        return Ok(false);
+    }
+    let (mtime, size) = file_state(&book.path)?;
+    db.refresh_file_state(id, mtime, size)?;
+    db.set_epub_version(id, "3.0")?;
+    Ok(true)
+}
+
+/// Upgrade many books. Each one succeeds or fails on its own.
+pub fn upgrade_batch(db: &Db, ids: &[Id]) -> Vec<(Id, Result<bool>)> {
+    ids.iter().map(|id| (*id, upgrade_book(db, *id))).collect()
 }

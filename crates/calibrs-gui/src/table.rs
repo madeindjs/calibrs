@@ -344,6 +344,7 @@ pub struct Window {
     /// Exclusive.
     pub last: usize,
     pub top_space: f32,
+            epub_version: None,
     pub bottom_space: f32,
 }
 

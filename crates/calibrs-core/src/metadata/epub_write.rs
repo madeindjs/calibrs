@@ -15,7 +15,7 @@ use zip::write::SimpleFileOptions;
 const DC_NS: &str = "http://purl.org/dc/elements/1.1/";
 const OPF_NS: &str = "http://www.idpf.org/2007/opf";
 
-fn escape(s: &str) -> String {
+pub(crate) fn escape(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
@@ -290,38 +290,59 @@ pub fn write_epub_meta(path: &Path, edit: &BookEdit) -> Result<bool> {
         return Ok(false);
     };
 
+    let expected = edit.title.trim().to_owned();
+    rewrite_archive(path, &mut zip, &opf_path, &patched, &[], |check| {
+        if !expected.is_empty() && check.meta.title.as_deref() != Some(expected.as_str()) {
+            return Err(Error::Invalid {
+                path: path.to_owned(),
+                reason: "metadata check failed after rewrite".into(),
+            });
+        }
+        Ok(())
+    })
+    .map(|()| true)
+}
+
+/// Rewrite the archive at `path` with `opf_path` replaced by `opf` and `extra`
+/// entries appended; every other entry is copied raw. The result is read back
+/// and passed to `verify` before it atomically replaces the original.
+pub(crate) fn rewrite_archive(
+    path: &Path,
+    zip: &mut zip::ZipArchive<std::fs::File>,
+    opf_path: &str,
+    opf: &str,
+    extra: &[(String, Vec<u8>)],
+    verify: impl FnOnce(&super::Extracted) -> Result<()>,
+) -> Result<()> {
     let file_name = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
     let tmp = path.with_file_name(format!(".{file_name}.calibrs-tmp"));
     let result = (|| -> Result<()> {
+        let options =
+            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
         let mut out = zip::ZipWriter::new(std::fs::File::create(&tmp)?);
         for i in 0..zip.len() {
             let entry = zip.by_index_raw(i)?;
             if entry.name().is_ok_and(|n| n == opf_path) {
-                let options = SimpleFileOptions::default()
-                    .compression_method(zip::CompressionMethod::Deflated);
                 drop(entry);
-                out.start_file(opf_path.as_str(), options)?;
-                out.write_all(patched.as_bytes())?;
+                out.start_file(opf_path, options)?;
+                out.write_all(opf.as_bytes())?;
             } else {
                 out.raw_copy_file(entry)?;
             }
+        }
+        for (name, data) in extra {
+            out.start_file(name.as_str(), options)?;
+            out.write_all(data)?;
         }
         let file = out.finish()?;
         file.sync_all()?;
         drop(file);
 
         // Never replace the original with something we cannot read back.
-        let check = epub::extract(&tmp)?;
-        let expected = edit.title.trim();
-        if !expected.is_empty() && check.meta.title.as_deref() != Some(expected) {
-            return Err(Error::Invalid {
-                path: path.to_owned(),
-                reason: "metadata check failed after rewrite".into(),
-            });
-        }
+        verify(&epub::extract(&tmp)?)?;
         std::fs::set_permissions(&tmp, std::fs::metadata(path)?.permissions())?;
         std::fs::rename(&tmp, path)?;
         Ok(())
@@ -329,7 +350,7 @@ pub fn write_epub_meta(path: &Path, edit: &BookEdit) -> Result<bool> {
     if result.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
-    result.map(|()| true)
+    result
 }
 
 #[cfg(test)]

@@ -10,7 +10,10 @@ use rusqlite_migration::{M, Migrations};
 use std::path::Path;
 
 fn migrations() -> Migrations<'static> {
-    Migrations::new(vec![M::up(include_str!("migrations/001_init.sql"))])
+    Migrations::new(vec![
+        M::up(include_str!("migrations/001_init.sql")),
+        M::up(include_str!("migrations/002_epub_version.sql")),
+    ])
 }
 
 /// A handle on the library database. Cheap to open: the GUI opens one for

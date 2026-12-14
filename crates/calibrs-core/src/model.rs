@@ -114,6 +114,8 @@ pub struct Series {
     pub cover_path: Option<PathBuf>,
     pub book_count: i64,
     pub read_count: i64,
+    /// Books that are EPUB 2 (or older) and could be upgraded.
+    pub upgradable_count: i64,
     pub locked: bool,
 }
 
@@ -141,9 +143,20 @@ pub struct Book {
     pub read_status: ReadStatus,
     pub added_at: i64,
     pub meta_locked: bool,
+    /// EPUB package version ("2.0", "3.0"…); unknown for other formats.
+    pub epub_version: Option<String>,
 }
 
 impl Book {
+    /// An EPUB known to be older than EPUB 3.
+    pub fn epub_upgradable(&self) -> bool {
+        self.format == Format::Epub
+            && self
+                .epub_version
+                .as_deref()
+                .is_some_and(|v| !v.starts_with('3'))
+    }
+
     /// Short label like "Vol. 3" or "Ch. 12" for cover badges.
     pub fn number_label(&self) -> Option<String> {
         let fmt = |n: f32| {
@@ -176,6 +189,8 @@ pub struct BookMeta {
     pub publisher: Option<String>,
     pub published_at: Option<String>,
     pub page_count: Option<i64>,
+    /// EPUB package version.
+    pub epub_version: Option<String>,
 }
 
 /// Fields the user may edit manually. Saving locks the book metadata.

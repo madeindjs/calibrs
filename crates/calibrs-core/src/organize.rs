@@ -1,7 +1,7 @@
 //! Opinionated file layout: move a book to the path its library's format
 //! describes, e.g. `{series}/{authors} - {title} ({published}) [{language}]`.
 //!
-//! Placeholders: `{title} {authors} {series} {series_index} {volume} {chapter}
+//! Placeholders: `{title} {authors} {series} {#} {series_index} {volume} {chapter}
 //! {published}` (year) `{published_full} {language} {publisher}`. A placeholder
 //! without a value disappears, along with the empty brackets and dangling
 //! separators it leaves behind.
@@ -10,6 +10,21 @@ use crate::db::Db;
 use crate::model::{Book, Id};
 use crate::{Error, Result};
 use std::path::{Path, PathBuf};
+
+/// Placeholders a format can use (`{#}` is the series index, as in the `#` column).
+pub const PLACEHOLDERS: &[&str] = &[
+    "title",
+    "authors",
+    "series",
+    "#",
+    "series_index",
+    "volume",
+    "chapter",
+    "published",
+    "published_full",
+    "language",
+    "publisher",
+];
 
 const MAX_COMPONENT: usize = 200;
 
@@ -37,7 +52,7 @@ fn value(book: &Book, key: &str) -> String {
         "title" => clean_value(&book.title),
         "authors" => clean_value(&book.authors.join(", ")),
         "series" => opt(&book.series_name),
-        "series_index" => book.series_index.map(number).unwrap_or_default(),
+        "series_index" | "#" => book.series_index.map(number).unwrap_or_default(),
         "volume" => book.volume.map(number).unwrap_or_default(),
         "chapter" => book.chapter.map(number).unwrap_or_default(),
         "published" => book

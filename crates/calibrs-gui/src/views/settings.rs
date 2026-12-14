@@ -60,9 +60,22 @@ fn libraries(app: &App) -> Element<'_, Message> {
             ]
             .spacing(8)
             .align_y(Alignment::Center),
-            text("Files move when you save metadata. Placeholders: {title} {authors} {series} {series_index} {volume} {chapter} {published} {language} {publisher}")
+            text("Files move when you save metadata. Click a tag to add it:")
                 .size(11)
                 .color(theme::MUTED),
+            row(calibrs_core::organize::PLACEHOLDERS.iter().map(|tag| {
+                let current = lib.organize_format.clone().unwrap_or_default();
+                button(text(format!("{{{tag}}}")).size(11))
+                    .on_press(Message::LibraryFormatChanged(
+                        lib_id,
+                        format!("{current}{{{tag}}}"),
+                    ))
+                    .padding([2, 6])
+                    .style(theme::secondary)
+                    .into()
+            }))
+            .spacing(4)
+            .wrap(),
         ]
         .spacing(4);
         list = list.push(column![

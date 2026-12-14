@@ -12,7 +12,7 @@ the library management of Calibre with a cover-first interface inspired by Kavit
 - **Files stay where they are**: you add library folders and calibrs indexes them.
   Metadata lives in a local SQLite database; manual edits survive rescans.
 - **Batch metadata editor**: the *Edit → Metadata table* sidebar entry lists books as editable rows (title,
-  authors, series, index; click a column header to sort). Edit cells or set a series/author on the selected rows,
+  authors, series, index; click a column header to sort). Edit cells directly,
   then *Save*: for EPUBs the changes are written into the file's OPF (atomically,
   everything else in the archive is left untouched). Other formats are only
   stored in the database.

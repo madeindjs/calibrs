@@ -69,16 +69,14 @@ pub enum Message {
     EditField(EditField, String),
     SaveEdit,
     CancelEdit,
+    PickCover,
+    CoverPicked(Option<PathBuf>),
+    CoverSet(Result<(), String>),
 
     TableEdit(Id, EditField, String),
-    TableToggle(Id),
-    TableSelectAll(bool),
     TableSort(crate::table::Column),
     TableToggleColumn(crate::table::Column),
     TableColumnsMenu(bool),
-    TableBulkSeries(String),
-    TableBulkAuthors(String),
-    TableApplyBulk,
     TableDiscard,
     TableSave,
     TableSaved(Vec<(Id, Result<(), String>)>),
@@ -91,12 +89,12 @@ pub enum Message {
     RemoveLibrary(Id),
     ConfirmRemove(Option<Id>),
     Rescan(Id),
-    ToggleProposeEpub3(bool),
     RescanAll,
     Scan(Id, Result<ScanEvent, String>),
     FsChanged(Id),
     ReaderChanged(Format, String),
     ToggleWatch(bool),
+    ToggleProposeEpub3(bool),
 
     DismissStatus,
 }
@@ -229,12 +227,12 @@ pub struct App {
     pub edit: Option<EditForm>,
     pub table: TableState,
 
-    pub upgrading: bool,
     pub new_library: NewLibrary,
     pub confirm_remove: Option<Id>,
     pub scanning: HashMap<Id, ScanProgress>,
     pending_rescan: HashSet<Id>,
     pub status: Option<String>,
+    pub upgrading: bool,
 }
 
 impl App {
@@ -272,12 +270,12 @@ impl App {
             book: None,
             edit: None,
             table: TableState::default(),
-            upgrading: false,
             new_library: NewLibrary::default(),
             confirm_remove: None,
             scanning: HashMap::new(),
             pending_rescan: HashSet::new(),
             status: None,
+            upgrading: false,
         };
         app.table.set_visible_from_keys(&app.config.table_columns);
         app.reload_libraries();
@@ -317,6 +315,11 @@ impl App {
             Err(e) => {
                 tracing::error!("{e}");
                 self.status = Some(format!("Error: {e}"));
+                None
+            }
+        }
+    }
+
     /// Upgrade EPUB files to EPUB 3 on a background thread.
     fn start_upgrade(&mut self, ids: Vec<Id>) -> Task<Message> {
         if self.upgrading || ids.is_empty() {
@@ -342,11 +345,6 @@ impl App {
         )
     }
 
-                None
-            }
-        }
-    }
-
     fn reload_libraries(&mut self) {
         if let Ok(db) = &self.db {
             let r = db.libraries();
@@ -354,12 +352,12 @@ impl App {
                 self.libraries = libs;
             }
         }
-        let propose = self.config.propose_epub3;
     }
 
     /// Reload the data shown by the current route.
     fn reload(&mut self) {
         let Ok(db) = &self.db else { return };
+        let propose = self.config.propose_epub3;
         let search = Some(self.search.trim().to_owned()).filter(|s| !s.is_empty());
         let result: calibrs_core::Result<()> = (|| {
             match &self.route {
@@ -572,6 +570,11 @@ impl App {
             Message::SetSeriesRead(id, status) => {
                 if let Ok(db) = &self.db {
                     let r = db.set_series_read_status(id, status);
+                    self.report(r);
+                    self.reload();
+                }
+            }
+
             Message::UpgradeBook(id) => return self.start_upgrade(vec![id]),
             Message::UpgradeSeries(id) => {
                 let Ok(db) = &self.db else {
@@ -613,11 +616,6 @@ impl App {
                 self.reload();
             }
 
-                    self.report(r);
-                    self.reload();
-                }
-            }
-
             Message::StartEdit => self.edit = self.book.as_ref().map(EditForm::from_book),
             Message::EditField(field, value) => {
                 if let Some(form) = &mut self.edit {
@@ -638,10 +636,54 @@ impl App {
                 }
             }
             Message::CancelEdit => self.edit = None,
+            Message::PickCover => {
+                return Task::perform(
+                    async {
+                        rfd::AsyncFileDialog::new()
+                            .set_title("Choose a cover image")
+                            .add_filter("Images", &["jpg", "jpeg", "png", "gif", "webp", "bmp"])
+                            .pick_file()
+                            .await
+                            .map(|h| h.path().to_path_buf())
+                    },
+                    Message::CoverPicked,
+                );
+            }
+            Message::CoverPicked(path) => {
+                let (Some(path), Some(book)) = (path, &self.book) else {
+                    return Task::none();
+                };
+                let id = book.id;
+                let db_path = self.paths.db.clone();
+                let covers = self.paths.covers.clone();
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                std::thread::spawn(move || {
+                    let result = std::fs::read(&path)
+                        .map_err(calibrs_core::Error::from)
+                        .and_then(|bytes| {
+                            let db = Db::open(&db_path)?;
+                            edit::set_cover(&db, id, &covers, &bytes).map(drop)
+                        })
+                        .map_err(|e| e.to_string());
+                    let _ = tx.send(result);
+                });
+                return Task::perform(
+                    async move { rx.await.unwrap_or_else(|e| Err(e.to_string())) },
+                    Message::CoverSet,
+                );
+            }
+            Message::CoverSet(result) => {
+                self.status = Some(match result {
+                    Ok(()) => "Cover updated".into(),
+                    Err(e) => {
+                        tracing::error!("setting cover: {e}");
+                        format!("Could not update the cover: {e}")
+                    }
+                });
+                self.reload();
+            }
 
             Message::TableEdit(id, field, value) => self.table.edit(id, field, value),
-            Message::TableToggle(id) => self.table.toggle(id),
-            Message::TableSelectAll(on) => self.table.select_all(on),
             Message::TableSort(column) => self.table.sort_by(column),
             Message::TableColumnsMenu(open) => self.table.columns_open = open,
             Message::TableToggleColumn(column) => {
@@ -649,9 +691,6 @@ impl App {
                 self.config.table_columns = self.table.visible_keys();
                 self.save_config();
             }
-            Message::TableBulkSeries(s) => self.table.bulk_series = s,
-            Message::TableBulkAuthors(s) => self.table.bulk_authors = s,
-            Message::TableApplyBulk => self.table.apply_bulk(),
             Message::TableDiscard => self.table.discard(),
             Message::TableSave => {
                 if self.table.saving {
@@ -800,11 +839,6 @@ impl App {
                 if command.trim().is_empty() {
                     self.config.readers.remove(format.as_str());
                 } else {
-            Message::ToggleProposeEpub3(on) => {
-                self.config.propose_epub3 = on;
-                self.save_config();
-                self.reload();
-            }
                     self.config
                         .readers
                         .insert(format.as_str().to_owned(), command);
@@ -814,6 +848,11 @@ impl App {
             Message::ToggleWatch(on) => {
                 self.config.watch = on;
                 self.save_config();
+            }
+            Message::ToggleProposeEpub3(on) => {
+                self.config.propose_epub3 = on;
+                self.save_config();
+                self.reload();
             }
             Message::DismissStatus => self.status = None,
         }
@@ -870,9 +909,6 @@ pub fn series_card(s: Series, propose_epub3: bool) -> Card {
         ),
         if all_read {
             (
-    if propose_epub3 && s.upgradable_count > 0 {
-        menu.push(("Upgrade to EPUB 3".to_owned(), Message::UpgradeSeries(s.id)));
-    }
                 "Mark all as unread".to_owned(),
                 Message::SetSeriesRead(s.id, ReadStatus::Unread),
             )
@@ -880,10 +916,12 @@ pub fn series_card(s: Series, propose_epub3: bool) -> Card {
             (
                 "Mark all as read".to_owned(),
                 Message::SetSeriesRead(s.id, ReadStatus::Read),
-        pill: None,
             )
         },
     ];
+    if propose_epub3 && s.upgradable_count > 0 {
+        menu.push(("Upgrade to EPUB 3".to_owned(), Message::UpgradeSeries(s.id)));
+    }
     Card {
         progress: (s.book_count > 0).then(|| s.read_count as f32 / s.book_count as f32),
         read: all_read,
@@ -891,6 +929,7 @@ pub fn series_card(s: Series, propose_epub3: bool) -> Card {
         subtitle: Some(count),
         cover: s.cover_path,
         badge: None,
+        pill: None,
         on_press: Message::Navigate(Route::SeriesDetail(s.id)),
         on_open: None,
         menu,
@@ -924,14 +963,9 @@ pub fn book_card(b: Book, propose_epub3: bool) -> Card {
             Message::SetReadStatus(b.id, ReadStatus::Reading),
         ));
     }
-    let upgradable = propose_epub3 && b.epub_upgradable();
-    if upgradable {
-        menu.push(("Upgrade to EPUB 3".to_owned(), Message::UpgradeBook(b.id)));
-    }
     menu.push((
         "Details".to_owned(),
         Message::Navigate(Route::BookDetail(b.id)),
-        pill: upgradable.then(|| "epub v2".to_owned()),
     ));
     if let Some(series_id) = b.series_id {
         menu.push((
@@ -939,9 +973,14 @@ pub fn book_card(b: Book, propose_epub3: bool) -> Card {
             Message::Navigate(Route::SeriesDetail(series_id)),
         ));
     }
+    let upgradable = propose_epub3 && b.epub_upgradable();
+    if upgradable {
+        menu.push(("Upgrade to EPUB 3".to_owned(), Message::UpgradeBook(b.id)));
+    }
     menu.push(("Show in folder".to_owned(), Message::RevealBook(b.id)));
     Card {
         badge: b.number_label(),
+        pill: upgradable.then(|| "epub v2".to_owned()),
         read,
         progress: None,
         title: b.title,
@@ -971,7 +1010,6 @@ mod tests {
             authors: vec![],
             series_index: None,
             volume: None,
-            epub_version: Some("2.0".into()),
             chapter: None,
             description: None,
             language: None,
@@ -982,6 +1020,7 @@ mod tests {
             read_status: status,
             added_at: 0,
             meta_locked: false,
+            epub_version: Some("2.0".into()),
         }
     }
 
@@ -998,6 +1037,16 @@ mod tests {
             status_toggle(&book_card(book(ReadStatus::Unread), false)),
             Some(ReadStatus::Read)
         );
+        assert_eq!(
+            status_toggle(&book_card(book(ReadStatus::Reading), false)),
+            Some(ReadStatus::Read)
+        );
+        assert_eq!(
+            status_toggle(&book_card(book(ReadStatus::Read), false)),
+            Some(ReadStatus::Unread)
+        );
+    }
+
     #[test]
     fn epub3_upgrade_is_only_proposed_for_epub2() {
         let has_upgrade = |c: &Card| {
@@ -1021,16 +1070,6 @@ mod tests {
         let mut cbz = book(ReadStatus::Unread);
         cbz.format = Format::Cbz;
         assert!(book_card(cbz, true).pill.is_none());
-    }
-
-        assert_eq!(
-            status_toggle(&book_card(book(ReadStatus::Reading), false)),
-            Some(ReadStatus::Read)
-        );
-        assert_eq!(
-            status_toggle(&book_card(book(ReadStatus::Read), false)),
-            Some(ReadStatus::Unread)
-        );
     }
 
     #[test]

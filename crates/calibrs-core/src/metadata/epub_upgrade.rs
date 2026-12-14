@@ -58,6 +58,7 @@ pub fn upgrade_epub(path: &Path) -> Result<bool> {
         &opf_path,
         &up.opf,
         &[(up.nav.0, up.nav.1.into_bytes())],
+        &[],
         |check| {
             if check.meta.title != title {
                 return Err(Error::Invalid {

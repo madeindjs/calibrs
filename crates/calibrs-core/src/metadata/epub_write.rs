@@ -291,7 +291,7 @@ pub fn write_epub_meta(path: &Path, edit: &BookEdit) -> Result<bool> {
     };
 
     let expected = edit.title.trim().to_owned();
-    rewrite_archive(path, &mut zip, &opf_path, &patched, &[], |check| {
+    rewrite_archive(path, &mut zip, &opf_path, &patched, &[], &[], |check| {
         if !expected.is_empty() && check.meta.title.as_deref() != Some(expected.as_str()) {
             return Err(Error::Invalid {
                 path: path.to_owned(),
@@ -312,6 +312,7 @@ pub(crate) fn rewrite_archive(
     opf_path: &str,
     opf: &str,
     extra: &[(String, Vec<u8>)],
+    skip: &[String],
     verify: impl FnOnce(&super::Extracted) -> Result<()>,
 ) -> Result<()> {
     let file_name = path
@@ -329,6 +330,8 @@ pub(crate) fn rewrite_archive(
                 drop(entry);
                 out.start_file(opf_path, options)?;
                 out.write_all(opf.as_bytes())?;
+            } else if entry.name().is_ok_and(|n| skip.iter().any(|s| s == &*n)) {
+                continue;
             } else {
                 out.raw_copy_file(entry)?;
             }

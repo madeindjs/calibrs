@@ -547,6 +547,14 @@ impl Db {
         Ok(())
     }
 
+    pub fn set_cover_path(&self, id: Id, cover: &Path) -> Result<()> {
+        self.conn.execute(
+            "UPDATE books SET cover_path = ?2 WHERE id = ?1",
+            params![id, path_to_sql(cover)],
+        )?;
+        Ok(())
+    }
+
     /// Record the EPUB version after we upgraded the file ourselves.
     pub fn set_epub_version(&self, id: Id, version: &str) -> Result<()> {
         self.conn.execute(

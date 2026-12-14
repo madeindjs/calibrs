@@ -2,7 +2,9 @@
 
 use crate::Result;
 use crate::db::Db;
+use crate::metadata::epub_cover::write_epub_cover;
 use crate::metadata::epub_upgrade::upgrade_epub;
+use crate::thumbs;
 use crate::metadata::epub_write::write_epub_meta;
 use crate::model::{BookEdit, Format, Id};
 use std::path::Path;
@@ -36,6 +38,22 @@ pub fn save_batch(db: &Db, edits: &[(Id, BookEdit)]) -> Vec<(Id, Result<()>)> {
         .iter()
         .map(|(id, edit)| (*id, save_book(db, *id, edit)))
         .collect()
+}
+
+/// Replace the cover of an EPUB with the image in `bytes`, then refresh its
+/// thumbnail. Returns the new thumbnail path.
+pub fn set_cover(db: &Db, id: Id, covers_dir: &Path, bytes: &[u8]) -> Result<std::path::PathBuf> {
+    let book = db.book(id)?;
+    if book.format != Format::Epub {
+        return Err(crate::Error::Unsupported(book.path));
+    }
+    write_epub_cover(&book.path, bytes)?;
+    let (mtime, size) = file_state(&book.path)?;
+    let thumb = thumbs::thumbnail_path(covers_dir, &book.path, mtime);
+    thumbs::write_thumbnail(bytes, &thumb)?;
+    db.refresh_file_state(id, mtime, size)?;
+    db.set_cover_path(id, &thumb)?;
+    Ok(thumb)
 }
 
 /// Upgrade one EPUB to EPUB 3. Returns `false` when it needed no change

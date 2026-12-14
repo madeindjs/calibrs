@@ -1,5 +1,5 @@
 //! State of the batch metadata table: the books shown, the pending (unsaved)
-//! cell edits, the selection and the bulk form. Pure logic, no widgets.
+//! cell edits and the column setup. Pure logic, no widgets.
 
 use crate::app::{EditField, EditForm};
 use calibrs_core::model::{Book, BookEdit, Id};
@@ -90,9 +90,6 @@ pub struct TableState {
     pub books: Vec<Book>,
     /// Edited rows only; a row whose draft equals the stored values is removed.
     pub drafts: HashMap<Id, EditForm>,
-    pub selected: HashSet<Id>,
-    pub bulk_series: String,
-    pub bulk_authors: String,
     pub saving: bool,
 }
 
@@ -101,9 +98,6 @@ impl Default for TableState {
         TableState {
             books: Vec::new(),
             drafts: HashMap::new(),
-            selected: HashSet::new(),
-            bulk_series: String::new(),
-            bulk_authors: String::new(),
             saving: false,
             sort: None,
             visible: Column::DEFAULT.to_vec(),
@@ -118,7 +112,6 @@ impl TableState {
     pub fn set_books(&mut self, books: Vec<Book>) {
         let ids: HashSet<Id> = books.iter().map(|b| b.id).collect();
         self.drafts.retain(|id, _| ids.contains(id));
-        self.selected.retain(|id| ids.contains(id));
         self.books = books;
         self.apply_sort();
         let stale: Vec<Id> = self
@@ -267,47 +260,6 @@ impl TableState {
         self.update_draft(id, |f| *f.field_mut(field) = value);
     }
 
-    pub fn toggle(&mut self, id: Id) {
-        if !self.selected.remove(&id) {
-            self.selected.insert(id);
-        }
-    }
-
-    pub fn all_selected(&self) -> bool {
-        !self.books.is_empty() && self.selected.len() == self.books.len()
-    }
-
-    pub fn select_all(&mut self, on: bool) {
-        self.selected = if on {
-            self.books.iter().map(|b| b.id).collect()
-        } else {
-            HashSet::new()
-        };
-    }
-
-    /// Copy the bulk series / authors into every selected row. Empty bulk
-    /// fields leave the column alone.
-    pub fn apply_bulk(&mut self) {
-        let series = self.bulk_series.trim().to_owned();
-        let authors = self.bulk_authors.trim().to_owned();
-        let ids: Vec<Id> = self
-            .books
-            .iter()
-            .map(|b| b.id)
-            .filter(|id| self.selected.contains(id))
-            .collect();
-        for id in ids {
-            self.update_draft(id, |f| {
-                if !series.is_empty() {
-                    f.series = series.clone();
-                }
-                if !authors.is_empty() {
-                    f.authors = authors.clone();
-                }
-            });
-        }
-    }
-
     pub fn discard(&mut self) {
         self.drafts.clear();
     }
@@ -344,7 +296,6 @@ pub struct Window {
     /// Exclusive.
     pub last: usize,
     pub top_space: f32,
-            epub_version: None,
     pub bottom_space: f32,
 }
 
@@ -393,6 +344,7 @@ mod tests {
             read_status: ReadStatus::Unread,
             added_at: 0,
             meta_locked: false,
+            epub_version: None,
         }
     }
 
@@ -411,21 +363,6 @@ mod tests {
         t.edit(1, EditField::Title, "A".into());
         assert!(!t.is_dirty(1));
         assert_eq!(t.dirty_count(), 0);
-    }
-
-    #[test]
-    fn bulk_applies_to_selected_rows_only() {
-        let mut t = state();
-        t.toggle(1);
-        t.toggle(3);
-        t.bulk_series = " Saga ".into();
-        t.apply_bulk();
-        assert_eq!(t.form(&t.books[0]).series, "Saga");
-        assert_eq!(t.form(&t.books[1]).series, "");
-        assert_eq!(t.form(&t.books[2]).series, "Saga");
-        // authors untouched because the bulk field is empty
-        assert_eq!(t.form(&t.books[0]).authors, "Old Author");
-        assert_eq!(t.dirty_count(), 2);
     }
 
     #[test]
@@ -492,26 +429,13 @@ mod tests {
     }
 
     #[test]
-    fn select_all_and_toggle() {
-        let mut t = state();
-        t.select_all(true);
-        assert!(t.all_selected());
-        t.toggle(2);
-        assert!(!t.all_selected());
-        t.select_all(false);
-        assert!(t.selected.is_empty());
-    }
-
-    #[test]
     fn reload_keeps_drafts_of_remaining_rows() {
         let mut t = state();
         t.edit(1, EditField::Title, "X".into());
         t.edit(2, EditField::Title, "Y".into());
-        t.toggle(2);
         t.set_books(vec![book(1, "A"), book(3, "C")]);
         assert!(t.is_dirty(1));
         assert!(!t.is_dirty(2));
-        assert!(t.selected.is_empty());
         // stored value caught up with the draft (e.g. after a save + reload)
         t.set_books(vec![book(1, "X")]);
         assert_eq!(t.dirty_count(), 0);

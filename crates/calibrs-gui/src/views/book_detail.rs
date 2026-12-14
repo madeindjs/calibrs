@@ -1,7 +1,7 @@
 use crate::app::{App, EditField, EditForm, Message, Route};
 use crate::theme;
 use crate::views::file_size;
-use calibrs_core::model::{Book, ReadStatus};
+use calibrs_core::model::{Book, Format, ReadStatus};
 use iced::widget::{
     Space, button, column, container, image, pick_list, row, scrollable, text, text_input,
 };
@@ -16,7 +16,7 @@ fn field<'a>(label: &'a str, value: String) -> Element<'a, Message> {
     .into()
 }
 
-fn edit_form(form: &EditForm) -> Element<'_, Message> {
+fn edit_form<'a>(form: &'a EditForm, book: &Book) -> Element<'a, Message> {
     let input = |label: &'static str, value: &str, f: EditField| -> Element<'_, Message> {
         column![
             text(label).size(12).color(theme::MUTED),
@@ -28,6 +28,15 @@ fn edit_form(form: &EditForm) -> Element<'_, Message> {
         ]
         .spacing(4)
         .into()
+    };
+    let cover_button: Element<'a, Message> = if book.format == Format::Epub {
+        button(text("Change cover…"))
+            .on_press(Message::PickCover)
+            .padding([8, 18])
+            .style(theme::secondary)
+            .into()
+    } else {
+        Space::new().into()
     };
     column![
         input("Title", &form.title, EditField::Title),
@@ -46,6 +55,7 @@ fn edit_form(form: &EditForm) -> Element<'_, Message> {
         text("Edited metadata is kept in the database only and is not overwritten by rescans.")
             .size(12)
             .color(theme::MUTED),
+        cover_button,
         row![
             button(text("Save"))
                 .on_press(Message::SaveEdit)
@@ -162,7 +172,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
             .into(),
     };
     let right = match &app.edit {
-        Some(form) => edit_form(form),
+        Some(form) => edit_form(form, book),
         None => details(book),
     };
     scrollable(

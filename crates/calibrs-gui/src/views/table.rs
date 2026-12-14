@@ -13,7 +13,6 @@ use iced::{Alignment, Element, Length};
 use iced_aw::DropDown;
 
 pub const TABLE_ID: &str = "metadata-table";
-const CHECK_W: f32 = 36.0;
 const INDEX_W: f32 = 64.0;
 
 fn width(column: Column) -> Length {
@@ -48,14 +47,7 @@ fn header<'a>(app: &'a App) -> Element<'a, Message> {
         .width(width(column))
         .style(theme::card)
     };
-    let mut line = row![
-        checkbox(app.table.all_selected())
-            .on_toggle(Message::TableSelectAll)
-            .size(16)
-            .width(CHECK_W),
-    ]
-    .spacing(8)
-    .align_y(Alignment::Center);
+    let mut line = row![].spacing(8).align_y(Alignment::Center);
     for &column in &app.table.visible {
         line = line.push(label(column));
     }
@@ -92,20 +84,7 @@ fn column_picker<'a>(app: &'a App) -> Element<'a, Message> {
 
 fn actions<'a>(app: &'a App) -> Element<'a, Message> {
     let t = &app.table;
-    let selected = t.selected.len();
     let dirty = t.dirty_count();
-    let bulk_input = |placeholder: &'a str, value: &'a str, on_input: fn(String) -> Message| {
-        text_input(placeholder, value)
-            .on_input(on_input)
-            .on_submit(Message::TableApplyBulk)
-            .padding([6, 10])
-            .size(13)
-            .width(190)
-            .style(theme::input)
-    };
-    let apply = button(text("Apply").size(13))
-        .padding([6, 14])
-        .style(theme::secondary);
     let discard = button(text("Discard").size(13))
         .padding([6, 14])
         .style(theme::secondary);
@@ -122,24 +101,6 @@ fn actions<'a>(app: &'a App) -> Element<'a, Message> {
 
     container(
         row![
-            text(format!("{selected} selected"))
-                .size(13)
-                .color(theme::MUTED),
-            bulk_input(
-                "Set series for selected…",
-                &t.bulk_series,
-                Message::TableBulkSeries
-            ),
-            bulk_input(
-                "Set authors for selected…",
-                &t.bulk_authors,
-                Message::TableBulkAuthors
-            ),
-            apply.on_press_maybe(
-                (selected > 0
-                    && !(t.bulk_series.trim().is_empty() && t.bulk_authors.trim().is_empty()))
-                .then_some(Message::TableApplyBulk)
-            ),
             Space::new().width(Length::Fill),
             column_picker(app),
             discard.on_press_maybe((dirty > 0 && !t.saving).then_some(Message::TableDiscard)),
@@ -165,14 +126,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
             } else {
                 "  (database only)"
             };
-            let mut line = row![
-                checkbox(t.selected.contains(&id))
-                    .on_toggle(move |_| Message::TableToggle(id))
-                    .size(16)
-                    .width(CHECK_W),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center);
+            let mut line = row![].spacing(8).align_y(Alignment::Center);
             for &column in &t.visible {
                 let cell: Element<'_, Message> = match column.field() {
                     Some(field) => text_input(column.label(), form.field(field))

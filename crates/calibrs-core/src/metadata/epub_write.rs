@@ -315,6 +315,22 @@ pub(crate) fn rewrite_archive(
     skip: &[String],
     verify: impl FnOnce(&super::Extracted) -> Result<()>,
 ) -> Result<()> {
+    rewrite_zip(path, zip, opf_path, opf, extra, skip, |tmp| {
+        verify(&epub::extract(tmp)?)
+    })
+}
+
+/// Format-agnostic core of [`rewrite_archive`]: `verify` gets the path of the
+/// freshly written archive.
+pub(crate) fn rewrite_zip(
+    path: &Path,
+    zip: &mut zip::ZipArchive<std::fs::File>,
+    replace_name: &str,
+    replace_with: &str,
+    extra: &[(String, Vec<u8>)],
+    skip: &[String],
+    verify: impl FnOnce(&Path) -> Result<()>,
+) -> Result<()> {
     let file_name = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -326,10 +342,10 @@ pub(crate) fn rewrite_archive(
         let mut out = zip::ZipWriter::new(std::fs::File::create(&tmp)?);
         for i in 0..zip.len() {
             let entry = zip.by_index_raw(i)?;
-            if entry.name().is_ok_and(|n| n == opf_path) {
+            if entry.name().is_ok_and(|n| n == replace_name) {
                 drop(entry);
-                out.start_file(opf_path, options)?;
-                out.write_all(opf.as_bytes())?;
+                out.start_file(replace_name, options)?;
+                out.write_all(replace_with.as_bytes())?;
             } else if entry.name().is_ok_and(|n| skip.iter().any(|s| s == &*n)) {
                 continue;
             } else {
@@ -345,7 +361,7 @@ pub(crate) fn rewrite_archive(
         drop(file);
 
         // Never replace the original with something we cannot read back.
-        verify(&epub::extract(&tmp)?)?;
+        verify(&tmp)?;
         std::fs::set_permissions(&tmp, std::fs::metadata(path)?.permissions())?;
         std::fs::rename(&tmp, path)?;
         Ok(())

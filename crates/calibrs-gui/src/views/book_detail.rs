@@ -52,7 +52,11 @@ fn edit_form<'a>(form: &'a EditForm, book: &Book) -> Element<'a, Message> {
         ]
         .spacing(10),
         input("Description", &form.description, EditField::Description),
-        text("Edited metadata is kept in the database only and is not overwritten by rescans.")
+        text(if book.format.writes_metadata() {
+            "Edits are saved into the file and are not overwritten by rescans."
+        } else {
+            "Edited metadata is kept in the database only and is not overwritten by rescans."
+        })
             .size(12)
             .color(theme::MUTED),
         cover_button,

@@ -2,11 +2,12 @@
 
 use crate::Result;
 use crate::db::Db;
+use crate::metadata::comic_write::write_cbz_meta;
 use crate::metadata::epub_cover::write_epub_cover;
 use crate::metadata::epub_upgrade::upgrade_epub;
-use crate::thumbs;
 use crate::metadata::epub_write::write_epub_meta;
 use crate::model::{BookEdit, Format, Id};
+use crate::thumbs;
 use std::path::Path;
 use std::time::UNIX_EPOCH;
 
@@ -20,11 +21,16 @@ fn file_state(path: &Path) -> Result<(i64, i64)> {
     Ok((mtime, md.len() as i64))
 }
 
-/// Save one book: EPUB files are rewritten first, so a failing file leaves the
-/// database untouched. Other formats are only stored in the database.
+/// Save one book: EPUB and CBZ files are rewritten first, so a failing file
+/// leaves the database untouched. Other formats are only stored in the database.
 pub fn save_book(db: &Db, id: Id, edit: &BookEdit) -> Result<()> {
     let book = db.book(id)?;
-    if book.format == Format::Epub && write_epub_meta(&book.path, edit)? {
+    let rewritten = match book.format {
+        Format::Epub => write_epub_meta(&book.path, edit)?,
+        Format::Cbz => write_cbz_meta(&book.path, edit)?,
+        _ => false,
+    };
+    if rewritten {
         let (mtime, size) = file_state(&book.path)?;
         db.edit_book(id, edit)?;
         return db.refresh_file_state(id, mtime, size);

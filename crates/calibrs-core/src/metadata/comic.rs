@@ -89,6 +89,23 @@ fn finish(
     Extracted { meta, cover }
 }
 
+/// Name and text of the ComicInfo.xml entry of a CBZ, if it has one.
+pub(crate) fn find_comic_info(
+    zip: &mut zip::ZipArchive<std::fs::File>,
+) -> Option<(String, String)> {
+    let name = zip
+        .file_names()
+        .filter_map(|n| n.ok())
+        .find(|n| is_comic_info(n))?
+        .into_owned();
+    let mut buf = Vec::new();
+    zip.by_name(&name).ok()?.read_to_end(&mut buf).ok()?;
+    let text = String::from_utf8_lossy(&buf)
+        .trim_start_matches('\u{feff}')
+        .to_owned();
+    Some((name, text))
+}
+
 pub fn extract_cbz(path: &Path) -> Result<Extracted> {
     let mut zip = zip::ZipArchive::new(std::fs::File::open(path)?)?;
     let names: Vec<String> = zip

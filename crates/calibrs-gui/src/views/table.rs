@@ -5,7 +5,6 @@
 use crate::app::{App, Message};
 use crate::table::{Column, ROW_HEIGHT, file_name, window};
 use crate::theme;
-use calibrs_core::model::Format;
 use iced::widget::{
     Space, button, checkbox, column, container, responsive, row, scrollable, text, text_input,
 };
@@ -121,7 +120,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         for book in &t.books[w.first..w.last] {
             let id = book.id;
             let form = t.form(book);
-            let epub_note = if book.format == Format::Epub {
+            let epub_note = if book.format.writes_metadata() {
                 ""
             } else {
                 "  (database only)"

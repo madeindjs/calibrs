@@ -21,7 +21,11 @@ fn main() -> iced::Result {
         .subscription(App::subscription)
         .window(iced::window::Settings {
             size: iced::Size::new(1280.0, 820.0),
-            icon: iced::window::icon::from_file_data(include_bytes!("../../../assets/logo.png"), None).ok(),
+            icon: iced::window::icon::from_file_data(
+                include_bytes!("../../../assets/logo.png"),
+                None,
+            )
+            .ok(),
             ..Default::default()
         })
         .centered()

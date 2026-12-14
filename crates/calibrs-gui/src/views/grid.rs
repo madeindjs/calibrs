@@ -3,10 +3,11 @@
 
 use crate::app::Message;
 use crate::theme;
+use crate::views::book_fx::book;
 use iced::widget::{
     Space, button, column, container, hover, image, responsive, row, scrollable, stack, text,
 };
-use iced::{Alignment, ContentFit, Element, Length, Padding};
+use iced::{Alignment, Element, Length, Padding};
 use iced_aw::ContextMenu;
 use std::path::PathBuf;
 
@@ -76,13 +77,10 @@ pub fn window(width: f32, height: f32, card_width: f32, count: usize, scroll_y: 
 
 fn cover<'a>(card: &'a Card, width: f32) -> Element<'a, Message> {
     let height = width * 1.5;
-    let base: Element<'a, Message> = match &card.cover {
-        Some(path) => image(image::Handle::from_path(path))
-            .width(width)
-            .height(height)
-            .content_fit(ContentFit::Cover)
-            .border_radius(6.0)
-            .into(),
+    let handle = card.cover.as_ref().map(image::Handle::from_path);
+    let base: Element<'a, Message> = match &handle {
+        // The cover image itself is drawn (and tilted) by `book`.
+        Some(_) => Space::new().width(width).height(height).into(),
         None => container(text(initials(&card.title)).size(width / 4.0))
             .center(Length::Fill)
             .width(width)
@@ -136,7 +134,7 @@ fn cover<'a>(card: &'a Card, width: f32) -> Element<'a, Message> {
     }
     let layers: Element<'a, Message> = layers.into();
 
-    match &card.on_open {
+    let interactive: Element<'a, Message> = match &card.on_open {
         Some(open) => hover(
             layers,
             container(
@@ -148,7 +146,8 @@ fn cover<'a>(card: &'a Card, width: f32) -> Element<'a, Message> {
             .center(Length::Fill),
         ),
         None => layers,
-    }
+    };
+    book(handle, interactive).into()
 }
 
 fn initials(title: &str) -> String {

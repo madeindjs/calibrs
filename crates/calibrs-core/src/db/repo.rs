@@ -503,14 +503,20 @@ impl Db {
             };
             db.conn.execute(
                 "UPDATE books SET title = ?2, series_id = ?3, series_index = ?4,
-                    description = ?5, meta_locked = 1, updated_at = unixepoch()
+                    description = ?5, language = ?6, publisher = ?7, published_at = ?8,
+                    meta_locked = 1, updated_at = unixepoch()
                  WHERE id = ?1",
                 params![
                     id,
                     edit.title.trim(),
                     series_id,
                     edit.series_index.map(f64::from),
-                    edit.description.as_deref().filter(|d| !d.trim().is_empty())
+                    edit.description.as_deref().filter(|d| !d.trim().is_empty()),
+                    edit.language.as_deref().filter(|d| !d.trim().is_empty()),
+                    edit.publisher.as_deref().filter(|d| !d.trim().is_empty()),
+                    edit.published_at
+                        .as_deref()
+                        .filter(|d| !d.trim().is_empty())
                 ],
             )?;
             db.set_authors(id, &edit.authors)?;
@@ -679,7 +685,7 @@ mod tests {
                 authors: vec!["Me".into()],
                 series: Some("My Series".into()),
                 series_index: Some(3.0),
-                description: None,
+                ..Default::default()
             },
         )
         .unwrap();

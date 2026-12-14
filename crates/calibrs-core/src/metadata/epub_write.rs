@@ -129,6 +129,38 @@ pub(crate) fn patch_opf(xml: &str, edit: &BookEdit) -> Result<Option<String>> {
         replace_all(nodes, new, &mut inserts);
     }
 
+    // Language, publisher, date: plain dc elements (first occurrence only).
+    let simple = [
+        (
+            "language",
+            edit.language.as_deref(),
+            current.language.as_deref(),
+        ),
+        (
+            "publisher",
+            edit.publisher.as_deref(),
+            current.publisher.as_deref(),
+        ),
+        (
+            "date",
+            edit.published_at.as_deref(),
+            current.published_at.as_deref(),
+        ),
+    ];
+    for (name, new, old) in simple {
+        let new = new.and_then(clean);
+        if new == old {
+            continue;
+        }
+        let nodes: Vec<_> = children.iter().copied().filter(el(name)).take(1).collect();
+        let tag = |v: &str| format!("<{dc}{name}>{}</{dc}{name}>", escape(v));
+        replace_all(
+            nodes,
+            new.map(|v| vec![tag(v)]).unwrap_or_default(),
+            &mut inserts,
+        );
+    }
+
     // Series: calibre meta tags, plus the EPUB3 collection when present.
     let series = edit.series.as_deref().and_then(clean);
     let index = series.and(edit.series_index);
@@ -339,7 +371,8 @@ mod tests {
             authors: authors.iter().map(|s| s.to_string()).collect(),
             series: series.map(str::to_owned),
             series_index: idx,
-            description: None,
+            language: Some("en".into()), // as in the OPF fixtures
+            ..Default::default()
         }
     }
 
@@ -402,6 +435,25 @@ mod tests {
         );
         assert_eq!(m.series, None);
         assert_eq!(m.series_index, None);
+    }
+
+    #[test]
+    fn language_publisher_and_date_are_written() {
+        let mut e = edit(
+            "The Fellowship",
+            &["Tolkien", "Someone"],
+            Some("LOTR"),
+            Some(1.0),
+        );
+        e.language = Some("fr".into());
+        e.publisher = Some("Allen & Unwin".into());
+        e.published_at = Some("1954".into());
+        let m = roundtrip(OPF2, &e);
+        assert_eq!(m.language.as_deref(), Some("fr"));
+        assert_eq!(m.publisher.as_deref(), Some("Allen & Unwin"));
+        assert_eq!(m.published_at.as_deref(), Some("1954"));
+        e.language = None;
+        assert_eq!(roundtrip(OPF2, &e).language, None);
     }
 
     #[test]

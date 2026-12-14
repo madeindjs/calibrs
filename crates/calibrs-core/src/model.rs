@@ -186,6 +186,9 @@ pub struct BookEdit {
     pub series: Option<String>,
     pub series_index: Option<f32>,
     pub description: Option<String>,
+    pub language: Option<String>,
+    pub publisher: Option<String>,
+    pub published_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

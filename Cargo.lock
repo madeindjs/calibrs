@@ -544,6 +544,7 @@ dependencies = [
  "calibrs-core",
  "iced",
  "iced_aw",
+ "natord",
  "rfd",
  "tokio",
  "tracing",

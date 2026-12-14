@@ -43,7 +43,10 @@ pub fn view(app: &App) -> Element<'_, Message> {
             .unwrap_or("All libraries")
             .to_owned(),
     };
-    if !detail {
+    let table = matches!(app.route, Route::Table(_));
+    if table {
+        bar = bar.push(text("Edit metadata").size(20));
+    } else if !detail {
         bar = bar.push(text(heading).size(20));
         bar = bar.push(Space::new().width(12));
         bar = bar.push(tab(
@@ -64,11 +67,6 @@ pub fn view(app: &App) -> Element<'_, Message> {
             Route::Authors(library),
             matches!(app.route, Route::Authors(_)),
         ));
-        bar = bar.push(tab(
-            "Table",
-            Route::Table(library),
-            matches!(app.route, Route::Table(_)),
-        ));
     }
     bar = bar.push(Space::new().width(Length::Fill));
 
@@ -84,7 +82,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
             .width(100),
         );
     }
-    if app.route.is_grid() || matches!(app.route, Route::Table(_)) {
+    if app.route.is_grid() {
         bar = bar.push(pick_list(SortBy::ALL, Some(app.sort), Message::SortChanged).text_size(13));
     }
     bar = bar.push(

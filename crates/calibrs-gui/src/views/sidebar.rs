@@ -43,6 +43,12 @@ pub fn view(app: &App) -> Element<'_, Message> {
             Route::Authors(None),
             matches!(app.route, Route::Authors(None))
         ),
+        section("EDIT"),
+        nav(
+            "Metadata table",
+            Route::Table(None),
+            matches!(app.route, Route::Table(_))
+        ),
         section("LIBRARIES"),
     ]
     .spacing(2);

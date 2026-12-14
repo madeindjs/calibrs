@@ -193,7 +193,7 @@ fn save_batch_writes_epubs_and_survives_failures() {
         authors: vec!["Author".into()],
         series: Some("Saga".into()),
         series_index: Some(1.0),
-        description: None,
+        ..Default::default()
     };
     let res = calibrs_core::edit::save_batch(&db, &[(a.id, edit("New A")), (b.id, edit("New B"))]);
     assert!(res[0].1.is_ok());

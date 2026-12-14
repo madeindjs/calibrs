@@ -5,8 +5,88 @@ use crate::app::{EditField, EditForm};
 use calibrs_core::model::{Book, BookEdit, Id};
 use std::collections::{HashMap, HashSet};
 
-#[derive(Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Column {
+    File,
+    Title,
+    Authors,
+    Series,
+    Index,
+    Language,
+    Publisher,
+    Published,
+}
+
+impl Column {
+    /// Every column, in display order.
+    pub const ALL: [Column; 8] = [
+        Column::File,
+        Column::Title,
+        Column::Authors,
+        Column::Series,
+        Column::Index,
+        Column::Language,
+        Column::Publisher,
+        Column::Published,
+    ];
+    pub const DEFAULT: [Column; 5] = [
+        Column::File,
+        Column::Title,
+        Column::Authors,
+        Column::Series,
+        Column::Index,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Column::File => "FILE",
+            Column::Title => "TITLE",
+            Column::Authors => "AUTHORS",
+            Column::Series => "SERIES",
+            Column::Index => "#",
+            Column::Language => "LANGUAGE",
+            Column::Publisher => "PUBLISHER",
+            Column::Published => "PUBLISHED",
+        }
+    }
+
+    /// Name stored in the config file.
+    pub fn key(self) -> &'static str {
+        match self {
+            Column::File => "file",
+            Column::Title => "title",
+            Column::Authors => "authors",
+            Column::Series => "series",
+            Column::Index => "index",
+            Column::Language => "language",
+            Column::Publisher => "publisher",
+            Column::Published => "published",
+        }
+    }
+
+    pub fn field(self) -> Option<EditField> {
+        Some(match self {
+            Column::Title => EditField::Title,
+            Column::Authors => EditField::Authors,
+            Column::Series => EditField::Series,
+            Column::Index => EditField::Index,
+            Column::Language => EditField::Language,
+            Column::Publisher => EditField::Publisher,
+            Column::Published => EditField::Published,
+            Column::File => return None,
+        })
+    }
+}
+
 pub struct TableState {
+    /// Column the rows are sorted by (`true` = ascending). `None` keeps the
+    /// order of the query. Sorting uses the stored values, not pending edits,
+    /// so a row never jumps away while you type in it.
+    pub sort: Option<(Column, bool)>,
+    /// Columns currently shown, in display order.
+    pub visible: Vec<Column>,
+    /// Is the "Columns" dropdown open?
+    pub columns_open: bool,
     pub books: Vec<Book>,
     /// Edited rows only; a row whose draft equals the stored values is removed.
     pub drafts: HashMap<Id, EditForm>,
@@ -14,6 +94,22 @@ pub struct TableState {
     pub bulk_series: String,
     pub bulk_authors: String,
     pub saving: bool,
+}
+
+impl Default for TableState {
+    fn default() -> Self {
+        TableState {
+            books: Vec::new(),
+            drafts: HashMap::new(),
+            selected: HashSet::new(),
+            bulk_series: String::new(),
+            bulk_authors: String::new(),
+            saving: false,
+            sort: None,
+            visible: Column::DEFAULT.to_vec(),
+            columns_open: false,
+        }
+    }
 }
 
 impl TableState {
@@ -24,6 +120,7 @@ impl TableState {
         self.drafts.retain(|id, _| ids.contains(id));
         self.selected.retain(|id| ids.contains(id));
         self.books = books;
+        self.apply_sort();
         let stale: Vec<Id> = self
             .drafts
             .iter()
@@ -36,6 +133,98 @@ impl TableState {
         for id in stale {
             self.drafts.remove(&id);
         }
+    }
+
+    /// Click on a column header: sort ascending, or flip the direction.
+    pub fn sort_by(&mut self, column: Column) {
+        self.sort = match self.sort {
+            Some((c, asc)) if c == column => Some((c, !asc)),
+            _ => Some((column, true)),
+        };
+        self.apply_sort();
+    }
+
+    pub fn show(&self, column: Column) -> bool {
+        self.visible.contains(&column)
+    }
+
+    /// Show or hide a column. The last visible column cannot be hidden.
+    pub fn toggle_column(&mut self, column: Column) {
+        if self.show(column) {
+            if self.visible.len() > 1 {
+                self.visible.retain(|c| *c != column);
+                if self.sort.is_some_and(|(c, _)| c == column) {
+                    self.sort = None;
+                }
+            }
+        } else {
+            self.visible.push(column);
+            self.visible
+                .sort_by_key(|c| Column::ALL.iter().position(|e| e == c));
+        }
+    }
+
+    pub fn visible_keys(&self) -> Vec<String> {
+        self.visible.iter().map(|c| c.key().to_owned()).collect()
+    }
+
+    /// Restore the columns saved in the config; unknown or empty lists give
+    /// the default columns.
+    pub fn set_visible_from_keys(&mut self, keys: &[String]) {
+        self.visible = Column::ALL
+            .into_iter()
+            .filter(|c| keys.iter().any(|k| k == c.key()))
+            .collect();
+        if self.visible.is_empty() {
+            self.visible = Column::DEFAULT.to_vec();
+        }
+    }
+
+    fn apply_sort(&mut self) {
+        use std::cmp::Ordering;
+        let Some((column, asc)) = self.sort else {
+            return;
+        };
+        let text = |s: &str| s.to_lowercase();
+        // Missing values go last whatever the direction.
+        fn opt<T>(
+            a: Option<T>,
+            b: Option<T>,
+            asc: bool,
+            cmp: impl Fn(&T, &T) -> Ordering,
+        ) -> Ordering {
+            match (a, b) {
+                (None, None) => Ordering::Equal,
+                (None, Some(_)) => Ordering::Greater,
+                (Some(_), None) => Ordering::Less,
+                (Some(x), Some(y)) => {
+                    let o = cmp(&x, &y);
+                    if asc { o } else { o.reverse() }
+                }
+            }
+        }
+        let nat = |a: &String, b: &String| natord::compare(&text(a), &text(b));
+        self.books.sort_by(|a, b| match column {
+            Column::File => {
+                let o = nat(&file_name(a), &file_name(b));
+                if asc { o } else { o.reverse() }
+            }
+            Column::Title => {
+                let o = nat(&a.title, &b.title);
+                if asc { o } else { o.reverse() }
+            }
+            Column::Authors => opt(
+                Some(a.authors.join(", ")).filter(|s| !s.is_empty()),
+                Some(b.authors.join(", ")).filter(|s| !s.is_empty()),
+                asc,
+                nat,
+            ),
+            Column::Series => opt(a.series_name.clone(), b.series_name.clone(), asc, nat),
+            Column::Index => opt(a.series_index, b.series_index, asc, |x, y| x.total_cmp(y)),
+            Column::Language => opt(a.language.clone(), b.language.clone(), asc, nat),
+            Column::Publisher => opt(a.publisher.clone(), b.publisher.clone(), asc, nat),
+            Column::Published => opt(a.published_at.clone(), b.published_at.clone(), asc, nat),
+        });
     }
 
     fn book(&self, id: Id) -> Option<&Book> {
@@ -236,6 +425,69 @@ mod tests {
         // authors untouched because the bulk field is empty
         assert_eq!(t.form(&t.books[0]).authors, "Old Author");
         assert_eq!(t.dirty_count(), 2);
+    }
+
+    #[test]
+    fn clicking_a_column_sorts_then_flips() {
+        let mut t = TableState::default();
+        let b = |id, title: &str, series: Option<&str>, idx: Option<f32>| {
+            let mut x = book(id, title);
+            x.series_name = series.map(str::to_owned);
+            x.series_index = idx;
+            x
+        };
+        t.set_books(vec![
+            b(1, "vol 10", Some("Zed"), Some(10.0)),
+            b(2, "Vol 2", None, None),
+            b(3, "vol 1", Some("alpha"), Some(1.0)),
+        ]);
+        let ids = |t: &TableState| t.books.iter().map(|b| b.id).collect::<Vec<_>>();
+        assert_eq!(ids(&t), [1, 2, 3], "query order until a column is clicked");
+        t.sort_by(Column::Title);
+        assert_eq!(ids(&t), [3, 2, 1], "natural, case-insensitive");
+        t.sort_by(Column::Title);
+        assert_eq!(ids(&t), [1, 2, 3]);
+        t.sort_by(Column::Series);
+        assert_eq!(ids(&t), [3, 1, 2]);
+        t.sort_by(Column::Series);
+        assert_eq!(ids(&t), [1, 3, 2], "missing series stay last");
+        t.sort_by(Column::Index);
+        assert_eq!(ids(&t), [3, 1, 2]);
+        // a reload keeps the sort
+        t.set_books(vec![
+            b(2, "Vol 2", None, None),
+            b(3, "vol 1", Some("alpha"), Some(1.0)),
+        ]);
+        assert_eq!(ids(&t), [3, 2]);
+    }
+
+    #[test]
+    fn columns_toggle_and_roundtrip_through_config() {
+        let mut t = TableState::default();
+        assert_eq!(t.visible, Column::DEFAULT);
+        t.toggle_column(Column::Published);
+        t.toggle_column(Column::Language);
+        assert_eq!(t.visible.last(), Some(&Column::Published));
+        assert!(t.show(Column::Language));
+        t.sort_by(Column::Authors);
+        t.toggle_column(Column::Authors);
+        assert!(!t.show(Column::Authors));
+        assert_eq!(t.sort, None, "hidden column no longer sorts");
+        let mut u = TableState::default();
+        u.set_visible_from_keys(&t.visible_keys());
+        assert_eq!(u.visible, t.visible);
+        u.set_visible_from_keys(&[]);
+        assert_eq!(u.visible, Column::DEFAULT, "empty config means defaults");
+    }
+
+    #[test]
+    fn last_column_cannot_be_hidden() {
+        let mut t = TableState::default();
+        for c in Column::ALL {
+            t.toggle_column(c);
+        }
+        let _ = Column::ALL.map(|c| t.toggle_column(c));
+        assert!(!t.visible.is_empty());
     }
 
     #[test]

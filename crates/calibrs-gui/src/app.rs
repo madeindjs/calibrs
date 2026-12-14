@@ -70,6 +70,9 @@ pub enum Message {
     TableEdit(Id, EditField, String),
     TableToggle(Id),
     TableSelectAll(bool),
+    TableSort(crate::table::Column),
+    TableToggleColumn(crate::table::Column),
+    TableColumnsMenu(bool),
     TableBulkSeries(String),
     TableBulkAuthors(String),
     TableApplyBulk,
@@ -101,6 +104,9 @@ pub enum EditField {
     Series,
     Index,
     Description,
+    Language,
+    Publisher,
+    Published,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -110,6 +116,9 @@ pub struct EditForm {
     pub series: String,
     pub index: String,
     pub description: String,
+    pub language: String,
+    pub publisher: String,
+    pub published: String,
 }
 
 impl EditForm {
@@ -127,6 +136,22 @@ impl EditForm {
             series: b.series_name.clone().unwrap_or_default(),
             index: b.series_index.map(fmt).unwrap_or_default(),
             description: b.description.clone().unwrap_or_default(),
+            language: b.language.clone().unwrap_or_default(),
+            publisher: b.publisher.clone().unwrap_or_default(),
+            published: b.published_at.clone().unwrap_or_default(),
+        }
+    }
+
+    pub fn field(&self, field: EditField) -> &str {
+        match field {
+            EditField::Title => &self.title,
+            EditField::Authors => &self.authors,
+            EditField::Series => &self.series,
+            EditField::Index => &self.index,
+            EditField::Description => &self.description,
+            EditField::Language => &self.language,
+            EditField::Publisher => &self.publisher,
+            EditField::Published => &self.published,
         }
     }
 
@@ -137,6 +162,9 @@ impl EditForm {
             EditField::Series => &mut self.series,
             EditField::Index => &mut self.index,
             EditField::Description => &mut self.description,
+            EditField::Language => &mut self.language,
+            EditField::Publisher => &mut self.publisher,
+            EditField::Published => &mut self.published,
         }
     }
 
@@ -152,8 +180,15 @@ impl EditForm {
             series: Some(self.series.trim().to_owned()).filter(|s| !s.is_empty()),
             series_index: self.index.trim().replace(',', ".").parse().ok(),
             description: Some(self.description.trim().to_owned()).filter(|d| !d.is_empty()),
+            language: opt(&self.language),
+            publisher: opt(&self.publisher),
+            published_at: opt(&self.published),
         }
     }
+}
+
+fn opt(s: &str) -> Option<String> {
+    Some(s.trim().to_owned()).filter(|s| !s.is_empty())
 }
 
 #[derive(Debug, Clone, Default)]
@@ -238,6 +273,7 @@ impl App {
             pending_rescan: HashSet::new(),
             status: None,
         };
+        app.table.set_visible_from_keys(&app.config.table_columns);
         app.reload_libraries();
         if app.libraries.is_empty() && app.db.is_ok() {
             app.route = Route::Settings;
@@ -522,6 +558,13 @@ impl App {
             Message::TableEdit(id, field, value) => self.table.edit(id, field, value),
             Message::TableToggle(id) => self.table.toggle(id),
             Message::TableSelectAll(on) => self.table.select_all(on),
+            Message::TableSort(column) => self.table.sort_by(column),
+            Message::TableColumnsMenu(open) => self.table.columns_open = open,
+            Message::TableToggleColumn(column) => {
+                self.table.toggle_column(column);
+                self.config.table_columns = self.table.visible_keys();
+                self.save_config();
+            }
             Message::TableBulkSeries(s) => self.table.bulk_series = s,
             Message::TableBulkAuthors(s) => self.table.bulk_authors = s,
             Message::TableApplyBulk => self.table.apply_bulk(),
@@ -911,6 +954,7 @@ mod tests {
             series: "  ".into(),
             index: "2,5".into(),
             description: "".into(),
+            ..Default::default()
         };
         let e = form.to_edit();
         assert_eq!(e.title, "Title");

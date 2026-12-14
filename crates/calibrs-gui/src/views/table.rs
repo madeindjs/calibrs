@@ -2,58 +2,92 @@
 //! editable text inputs; edits stay pending until "Save" writes them into the
 //! files. Only the visible rows are built.
 
-use crate::app::{App, EditField, Message};
-use crate::table::{ROW_HEIGHT, file_name, window};
+use crate::app::{App, Message};
+use crate::table::{Column, ROW_HEIGHT, file_name, window};
 use crate::theme;
 use calibrs_core::model::Format;
 use iced::widget::{
     Space, button, checkbox, column, container, responsive, row, scrollable, text, text_input,
 };
 use iced::{Alignment, Element, Length};
+use iced_aw::DropDown;
 
 pub const TABLE_ID: &str = "metadata-table";
 const CHECK_W: f32 = 36.0;
 const INDEX_W: f32 = 64.0;
 
-fn cell<'a>(
-    value: &str,
-    placeholder: &'a str,
-    portion: u16,
-    on_input: impl Fn(String) -> Message + 'a,
-) -> Element<'a, Message> {
-    text_input(placeholder, value)
-        .on_input(on_input)
-        .padding([6, 8])
-        .size(13)
-        .style(theme::input)
-        .width(Length::FillPortion(portion))
-        .into()
+fn width(column: Column) -> Length {
+    match column {
+        Column::File => Length::FillPortion(2),
+        Column::Title => Length::FillPortion(4),
+        Column::Authors | Column::Series => Length::FillPortion(3),
+        Column::Publisher => Length::FillPortion(2),
+        Column::Index => Length::Fixed(INDEX_W),
+        Column::Language => Length::Fixed(90.0),
+        Column::Published => Length::Fixed(110.0),
+    }
 }
 
 fn header<'a>(app: &'a App) -> Element<'a, Message> {
-    let label = |s: &'a str, portion: u16| {
-        text(s)
-            .size(12)
-            .color(theme::MUTED)
-            .width(Length::FillPortion(portion))
+    let sorted = app.table.sort;
+    let label = |column: Column| {
+        let arrow = match sorted {
+            Some((c, true)) if c == column => " ▲",
+            Some((c, false)) if c == column => " ▼",
+            _ => "",
+        };
+        button(text(format!("{}{arrow}", column.label())).size(12).color(
+            if sorted.is_some_and(|(c, _)| c == column) {
+                theme::ACCENT
+            } else {
+                theme::MUTED
+            },
+        ))
+        .on_press(Message::TableSort(column))
+        .padding([4, 8])
+        .width(width(column))
+        .style(theme::card)
     };
-    container(
-        row![
-            checkbox(app.table.all_selected())
-                .on_toggle(Message::TableSelectAll)
-                .size(16)
-                .width(CHECK_W),
-            label("FILE", 2),
-            label("TITLE", 4),
-            label("AUTHORS", 3),
-            label("SERIES", 3),
-            text("#").size(12).color(theme::MUTED).width(INDEX_W),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center),
-    )
-    .padding([8, 20])
-    .into()
+    let mut line = row![
+        checkbox(app.table.all_selected())
+            .on_toggle(Message::TableSelectAll)
+            .size(16)
+            .width(CHECK_W),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+    for &column in &app.table.visible {
+        line = line.push(label(column));
+    }
+    container(line).padding([4, 20]).into()
+}
+
+/// The "Columns (n)" button with its dropdown of checkboxes.
+fn column_picker<'a>(app: &'a App) -> Element<'a, Message> {
+    let t = &app.table;
+    let trigger = button(text(format!("Columns ({}) ▾", t.visible.len())).size(13))
+        .on_press(Message::TableColumnsMenu(!t.columns_open))
+        .padding([6, 12])
+        .style(theme::secondary);
+    let entries = Column::ALL.map(|column| {
+        checkbox(t.show(column))
+            .label(column.label().to_lowercase())
+            .on_toggle_maybe(
+                (t.visible.len() > 1 || !t.show(column))
+                    .then_some(move |_| Message::TableToggleColumn(column)),
+            )
+            .size(15)
+            .text_size(13)
+            .width(Length::Fill)
+    });
+    let menu =
+        container(iced::widget::Column::with_children(entries.map(Element::from)).spacing(8))
+            .padding(12)
+            .width(180)
+            .style(theme::menu);
+    DropDown::new(trigger, menu, t.columns_open)
+        .on_dismiss(Message::TableColumnsMenu(false))
+        .into()
 }
 
 fn actions<'a>(app: &'a App) -> Element<'a, Message> {
@@ -107,6 +141,7 @@ fn actions<'a>(app: &'a App) -> Element<'a, Message> {
                 .then_some(Message::TableApplyBulk)
             ),
             Space::new().width(Length::Fill),
+            column_picker(app),
             discard.on_press_maybe((dirty > 0 && !t.saving).then_some(Message::TableDiscard)),
             save.on_press_maybe((dirty > 0 && !t.saving).then_some(Message::TableSave)),
         ]
@@ -130,40 +165,34 @@ pub fn view(app: &App) -> Element<'_, Message> {
             } else {
                 "  (database only)"
             };
-            let line = row![
+            let mut line = row![
                 checkbox(t.selected.contains(&id))
                     .on_toggle(move |_| Message::TableToggle(id))
                     .size(16)
                     .width(CHECK_W),
-                container(
-                    text(format!("{}{epub_note}", file_name(book)))
-                        .size(12)
-                        .color(theme::MUTED)
-                )
-                .clip(true)
-                .width(Length::FillPortion(2)),
-                cell(&form.title, "Title", 4, move |s| Message::TableEdit(
-                    id,
-                    EditField::Title,
-                    s
-                )),
-                cell(&form.authors, "Authors (a, b)", 3, move |s| {
-                    Message::TableEdit(id, EditField::Authors, s)
-                }),
-                cell(&form.series, "Series", 3, move |s| Message::TableEdit(
-                    id,
-                    EditField::Series,
-                    s
-                )),
-                text_input("#", &form.index)
-                    .on_input(move |s| Message::TableEdit(id, EditField::Index, s))
-                    .padding([6, 8])
-                    .size(13)
-                    .style(theme::input)
-                    .width(INDEX_W),
             ]
             .spacing(8)
             .align_y(Alignment::Center);
+            for &column in &t.visible {
+                let cell: Element<'_, Message> = match column.field() {
+                    Some(field) => text_input(column.label(), form.field(field))
+                        .on_input(move |s| Message::TableEdit(id, field, s))
+                        .padding([6, 8])
+                        .size(13)
+                        .style(theme::input)
+                        .width(width(column))
+                        .into(),
+                    None => container(
+                        text(format!("{}{epub_note}", file_name(book)))
+                            .size(12)
+                            .color(theme::MUTED),
+                    )
+                    .clip(true)
+                    .width(width(column))
+                    .into(),
+                };
+                line = line.push(cell);
+            }
             rows = rows.push(
                 container(line)
                     .height(ROW_HEIGHT)

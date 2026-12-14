@@ -11,8 +11,9 @@ path = "src/main.rs"
 [dependencies]
 calibrs-core = { path = "../calibrs-core" }
 iced = { version = "0.14", features = ["image", "tokio", "advanced"] }
+natord = "1"
 rfd = "0.18"
-iced_aw = { version = "0.14", default-features = false, features = ["context_menu"] }
+iced_aw = { version = "0.14", default-features = false, features = ["context_menu", "drop_down"] }
 tracing = "0.1"
 tokio = { version = "1", features = ["sync", "time"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

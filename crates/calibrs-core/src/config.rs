@@ -48,6 +48,8 @@ pub struct Config {
     pub card_width: f32,
     /// Rescan libraries automatically when files change on disk.
     pub watch: bool,
+    /// Columns shown in the metadata table (empty = defaults).
+    pub table_columns: Vec<String>,
 }
 
 impl Default for Config {
@@ -56,6 +58,7 @@ impl Default for Config {
             readers: BTreeMap::new(),
             card_width: 170.0,
             watch: true,
+            table_columns: Vec::new(),
         }
     }
 }

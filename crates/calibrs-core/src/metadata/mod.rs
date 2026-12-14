@@ -3,6 +3,7 @@
 
 pub mod comic;
 pub mod epub;
+pub mod epub_write;
 pub mod filename;
 pub mod pdf;
 

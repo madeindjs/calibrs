@@ -9,9 +9,13 @@ the library management of Calibre with a cover-first interface inspired by Kavit
 - **Formats**: EPUB, CBZ, CBR, PDF.
 - **No built-in reader**: books open in the system default application, or in a
   command you configure per format.
-- **Files stay where they are**: you add library folders, and calibrs only reads them.
-  Metadata lives in a local SQLite database; manual edits are never written back
-  to your files and survive rescans.
+- **Files stay where they are**: you add library folders and calibrs indexes them.
+  Metadata lives in a local SQLite database; manual edits survive rescans.
+- **Batch metadata editor**: the *Table* tab lists books as editable rows (title,
+  authors, series, index). Edit cells or set a series/author on the selected rows,
+  then *Save*: for EPUBs the changes are written into the file's OPF (atomically,
+  everything else in the archive is left untouched). Other formats are only
+  stored in the database.
 - **Automatic rescans** when files change (can be turned off).
 
 ## Usage

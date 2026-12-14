@@ -9,6 +9,7 @@ pub mod db;
 
 pub use db::Db;
 pub mod config;
+pub mod edit;
 pub mod launcher;
 pub mod scan;
 pub mod series;

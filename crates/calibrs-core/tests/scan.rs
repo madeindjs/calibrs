@@ -147,3 +147,68 @@ fn offline_library_is_not_wiped() {
     assert!(s.offline);
     assert_eq!(f.db.books(&BookQuery::default()).unwrap().len(), 5);
 }
+
+fn epub(path: &Path, title: &str) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let container = r#"<?xml version="1.0"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles><rootfile full-path="content.opf" media-type="application/oebps-package+xml"/></rootfiles>
+</container>"#;
+    let opf = format!(
+        r#"<package xmlns="http://www.idpf.org/2007/opf" version="2.0">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:title>{title}</dc:title><dc:creator>Someone</dc:creator>
+  </metadata><manifest/></package>"#
+    );
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+    for (name, data) in [
+        ("mimetype", "application/epub+zip"),
+        ("META-INF/container.xml", container),
+        ("content.opf", opf.as_str()),
+    ] {
+        zip.start_file(name, SimpleFileOptions::default()).unwrap();
+        zip.write_all(data.as_bytes()).unwrap();
+    }
+    zip.finish().unwrap();
+}
+
+#[test]
+fn save_batch_writes_epubs_and_survives_failures() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("books");
+    epub(&root.join("a.epub"), "Alpha");
+    epub(&root.join("b.epub"), "Beta");
+    let db = Db::open(&dir.path().join("lib.db")).unwrap();
+    let id = db.add_library("Books", &root, LibraryKind::Books).unwrap();
+    let lib = db.library(id).unwrap();
+    let covers = dir.path().join("covers");
+    scan_library(&db, &lib, &covers, |_| {}).unwrap();
+
+    let books = db.books(&BookQuery::default()).unwrap();
+    let (a, b) = (&books[0], &books[1]);
+    // b disappears from disk: its save must fail without aborting a's.
+    std::fs::remove_file(&b.path).unwrap();
+    let edit = |t: &str| BookEdit {
+        title: t.into(),
+        authors: vec!["Author".into()],
+        series: Some("Saga".into()),
+        series_index: Some(1.0),
+        description: None,
+    };
+    let res = calibrs_core::edit::save_batch(&db, &[(a.id, edit("New A")), (b.id, edit("New B"))]);
+    assert!(res[0].1.is_ok());
+    assert!(res[1].1.is_err());
+
+    let meta = calibrs_core::metadata::extract(&a.path).unwrap().meta;
+    assert_eq!(meta.title.as_deref(), Some("New A"));
+    assert_eq!(meta.series.as_deref(), Some("Saga"));
+    assert_eq!(db.book(a.id).unwrap().title, "New A");
+    assert_eq!(
+        db.book(b.id).unwrap().title,
+        b.title,
+        "failed row untouched"
+    );
+
+    let s = scan_library(&db, &lib, &covers, |_| {}).unwrap();
+    assert_eq!(s.updated, 0, "our own write is not seen as a change");
+}

@@ -519,6 +519,16 @@ impl Db {
         })
     }
 
+    /// Record the file's new size / mtime after we rewrote it ourselves, so the
+    /// next scan does not see it as changed.
+    pub fn refresh_file_state(&self, id: Id, mtime: i64, size: i64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE books SET mtime = ?2, size = ?3 WHERE id = ?1",
+            params![id, mtime, size],
+        )?;
+        Ok(())
+    }
+
     /// Rename / describe a series and lock it.
     pub fn edit_series(&self, id: Id, name: &str, description: Option<&str>) -> Result<()> {
         self.transaction(|db| {

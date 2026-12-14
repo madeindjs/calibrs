@@ -5,6 +5,7 @@ pub mod grid;
 pub mod series_detail;
 pub mod settings;
 pub mod sidebar;
+pub mod table;
 pub mod toolbar;
 
 use crate::app::{App, Message, Route};
@@ -71,6 +72,7 @@ fn main_content(app: &App) -> Element<'_, Message> {
         Route::Series(_) | Route::Books { .. } => {
             grid::view(&app.cards, app.config.card_width, app.scroll_y)
         }
+        Route::Table(_) => table::view(app),
         Route::Authors(_) => authors(app),
         Route::SeriesDetail(_) => series_detail::view(app),
         Route::BookDetail(_) => book_detail::view(app),

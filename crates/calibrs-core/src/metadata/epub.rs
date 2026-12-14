@@ -13,7 +13,7 @@ struct ManifestItem {
     properties: String,
 }
 
-fn read_entry<R: Read + std::io::Seek>(
+pub(crate) fn read_entry<R: Read + std::io::Seek>(
     zip: &mut zip::ZipArchive<R>,
     name: &str,
 ) -> Result<Vec<u8>> {
@@ -61,7 +61,7 @@ fn resolve(opf_path: &str, href: &str) -> String {
     parts.join("/")
 }
 
-fn rootfile(container: &str) -> Result<String> {
+pub(crate) fn rootfile(container: &str) -> Result<String> {
     let doc = roxmltree::Document::parse(container)?;
     doc.descendants()
         .find(|n| n.has_tag_name("rootfile"))

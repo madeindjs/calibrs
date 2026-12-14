@@ -267,3 +267,15 @@ pub fn context_menu_backdrop(_: &Theme, _: iced_aw::style::Status) -> iced_aw::c
         background: Color::TRANSPARENT.into(),
     }
 }
+
+/// Table row with unsaved edits.
+pub fn dirty_row(_: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Color { a: 0.12, ..ACCENT }.into()),
+        ..Default::default()
+    }
+}
+
+pub fn clear_row(_: &Theme) -> container::Style {
+    container::Style::default()
+}

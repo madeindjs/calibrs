@@ -1,11 +1,12 @@
 //! Application state, messages and update logic (Elm architecture).
 
+use crate::table::TableState;
 use crate::views::{self, grid::Card};
 use calibrs_core::config::{Config, Paths};
 use calibrs_core::db::BookQuery;
 use calibrs_core::model::*;
 use calibrs_core::scan::{self, ScanEvent, ScanSummary};
-use calibrs_core::{Db, launcher};
+use calibrs_core::{Db, edit, launcher};
 use iced::futures::SinkExt;
 use iced::widget::operation::{self, AbsoluteOffset};
 use iced::widget::scrollable::Viewport;
@@ -24,6 +25,7 @@ pub enum Route {
     Authors(Option<Id>),
     SeriesDetail(Id),
     BookDetail(Id),
+    Table(Option<Id>),
     Settings,
 }
 
@@ -31,7 +33,10 @@ impl Route {
     /// Library the route is scoped to, if any.
     pub fn library(&self) -> Option<Id> {
         match self {
-            Route::Series(l) | Route::Authors(l) | Route::Books { library: l, .. } => *l,
+            Route::Series(l)
+            | Route::Authors(l)
+            | Route::Table(l)
+            | Route::Books { library: l, .. } => *l,
             _ => None,
         }
     }
@@ -62,6 +67,16 @@ pub enum Message {
     SaveEdit,
     CancelEdit,
 
+    TableEdit(Id, EditField, String),
+    TableToggle(Id),
+    TableSelectAll(bool),
+    TableBulkSeries(String),
+    TableBulkAuthors(String),
+    TableApplyBulk,
+    TableDiscard,
+    TableSave,
+    TableSaved(Vec<(Id, Result<(), String>)>),
+
     NewLibraryName(String),
     NewLibraryKind(LibraryKind),
     PickFolder,
@@ -88,7 +103,7 @@ pub enum EditField {
     Description,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct EditForm {
     pub title: String,
     pub authors: String,
@@ -98,7 +113,7 @@ pub struct EditForm {
 }
 
 impl EditForm {
-    fn from_book(b: &Book) -> Self {
+    pub fn from_book(b: &Book) -> Self {
         let fmt = |n: f32| {
             if n.fract() == 0.0 {
                 format!("{}", n as i64)
@@ -115,7 +130,17 @@ impl EditForm {
         }
     }
 
-    fn to_edit(&self) -> BookEdit {
+    pub fn field_mut(&mut self, field: EditField) -> &mut String {
+        match field {
+            EditField::Title => &mut self.title,
+            EditField::Authors => &mut self.authors,
+            EditField::Series => &mut self.series,
+            EditField::Index => &mut self.index,
+            EditField::Description => &mut self.description,
+        }
+    }
+
+    pub fn to_edit(&self) -> BookEdit {
         BookEdit {
             title: self.title.trim().to_owned(),
             authors: self
@@ -163,6 +188,7 @@ pub struct App {
     pub series_books: Vec<Card>,
     pub book: Option<Book>,
     pub edit: Option<EditForm>,
+    pub table: TableState,
 
     pub new_library: NewLibrary,
     pub confirm_remove: Option<Id>,
@@ -205,6 +231,7 @@ impl App {
             series_books: Vec::new(),
             book: None,
             edit: None,
+            table: TableState::default(),
             new_library: NewLibrary::default(),
             confirm_remove: None,
             scanning: HashMap::new(),
@@ -292,6 +319,15 @@ impl App {
                     self.series_books = db.books(&q)?.into_iter().map(book_card).collect();
                 }
                 Route::BookDetail(id) => self.book = Some(db.book(*id)?),
+                Route::Table(library) => {
+                    let q = BookQuery {
+                        library_id: *library,
+                        search,
+                        sort: self.sort,
+                        ..Default::default()
+                    };
+                    self.table.set_books(db.books(&q)?);
+                }
                 Route::Settings => {}
             }
             Ok(())
@@ -398,7 +434,7 @@ impl App {
                 self.search = s;
                 self.search_generation += 1;
                 let generation = self.search_generation;
-                if !self.route.is_grid() {
+                if !self.route.is_grid() && !matches!(self.route, Route::Table(_)) {
                     let library = self.route.library();
                     self.history.push(std::mem::replace(
                         &mut self.route,
@@ -465,14 +501,7 @@ impl App {
             Message::StartEdit => self.edit = self.book.as_ref().map(EditForm::from_book),
             Message::EditField(field, value) => {
                 if let Some(form) = &mut self.edit {
-                    let target = match field {
-                        EditField::Title => &mut form.title,
-                        EditField::Authors => &mut form.authors,
-                        EditField::Series => &mut form.series,
-                        EditField::Index => &mut form.index,
-                        EditField::Description => &mut form.description,
-                    };
-                    *target = value;
+                    *form.field_mut(field) = value;
                 }
             }
             Message::SaveEdit => {
@@ -489,6 +518,69 @@ impl App {
                 }
             }
             Message::CancelEdit => self.edit = None,
+
+            Message::TableEdit(id, field, value) => self.table.edit(id, field, value),
+            Message::TableToggle(id) => self.table.toggle(id),
+            Message::TableSelectAll(on) => self.table.select_all(on),
+            Message::TableBulkSeries(s) => self.table.bulk_series = s,
+            Message::TableBulkAuthors(s) => self.table.bulk_authors = s,
+            Message::TableApplyBulk => self.table.apply_bulk(),
+            Message::TableDiscard => self.table.discard(),
+            Message::TableSave => {
+                if self.table.saving {
+                    return Task::none();
+                }
+                let edits = match self.table.pending_edits() {
+                    Ok(edits) if edits.is_empty() => return Task::none(),
+                    Ok(edits) => edits,
+                    Err(msg) => {
+                        self.status = Some(msg);
+                        return Task::none();
+                    }
+                };
+                self.table.saving = true;
+                let db_path = self.paths.db.clone();
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                std::thread::spawn(move || {
+                    let results = match Db::open(&db_path) {
+                        Ok(db) => edit::save_batch(&db, &edits)
+                            .into_iter()
+                            .map(|(id, r)| (id, r.map_err(|e| e.to_string())))
+                            .collect(),
+                        Err(e) => edits
+                            .iter()
+                            .map(|(id, _)| (*id, Err(e.to_string())))
+                            .collect(),
+                    };
+                    let _ = tx.send(results);
+                });
+                return Task::perform(
+                    async move { rx.await.unwrap_or_default() },
+                    Message::TableSaved,
+                );
+            }
+            Message::TableSaved(results) => {
+                self.table.saving = false;
+                let mut failed = 0;
+                for (id, result) in &results {
+                    match result {
+                        Ok(()) => {
+                            self.table.drafts.remove(id);
+                        }
+                        Err(e) => {
+                            failed += 1;
+                            tracing::error!("saving book {id}: {e}");
+                        }
+                    }
+                }
+                let saved = results.len() - failed;
+                self.status = Some(if failed == 0 {
+                    format!("Saved {saved} book{}", if saved == 1 { "" } else { "s" })
+                } else {
+                    format!("Saved {saved}, {failed} failed (kept as pending edits, see logs)")
+                });
+                self.reload();
+            }
 
             Message::NewLibraryName(name) => self.new_library.name = name,
             Message::NewLibraryKind(kind) => self.new_library.kind = kind,

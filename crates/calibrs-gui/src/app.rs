@@ -24,7 +24,8 @@ pub enum Route {
     Kind(LibraryKind),
     SeriesDetail(Id),
     BookDetail(Id),
-    Table,
+    /// Metadata editor for the books of the screen it was opened from.
+    Table(TableScope),
     Settings,
     /// Books stored on the device mounted at this path.
     Device(PathBuf),
@@ -42,6 +43,38 @@ impl Route {
             self,
             Route::Home | Route::Kind(_) | Route::SeriesDetail(_) | Route::BookDetail(_)
         )
+    }
+}
+
+/// Books listed by the metadata editor: those of the breadcrumb it was opened from.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum TableScope {
+    All,
+    Kind(LibraryKind),
+    Series(Id),
+    Book(Id),
+}
+
+impl TableScope {
+    /// The books shown by a route; screens that are not part of the browsing give all books.
+    pub fn of(route: &Route) -> Self {
+        match route {
+            Route::Kind(k) => TableScope::Kind(*k),
+            Route::SeriesDetail(id) => TableScope::Series(*id),
+            Route::BookDetail(id) => TableScope::Book(*id),
+            Route::Table(scope) => *scope,
+            Route::Home | Route::Settings | Route::Device(_) => TableScope::All,
+        }
+    }
+
+    /// The screen whose books are edited.
+    pub fn route(self) -> Route {
+        match self {
+            TableScope::All => Route::Home,
+            TableScope::Kind(k) => Route::Kind(k),
+            TableScope::Series(id) => Route::SeriesDetail(id),
+            TableScope::Book(id) => Route::BookDetail(id),
+        }
     }
 }
 
@@ -424,47 +457,8 @@ impl App {
 
     /// Path shown in the toolbar: each entry but the last one is a link.
     pub fn breadcrumb(&self) -> Vec<(String, Option<Route>)> {
-        let kind_of = |library_id: Id| {
-            self.libraries
-                .iter()
-                .find(|l| l.id == library_id)
-                .map(|l| l.kind)
-        };
         let mut path = vec![("Home".to_owned(), Some(Route::Home))];
-        let push_kind = |path: &mut Vec<_>, kind: Option<LibraryKind>| {
-            if let Some(k) = kind {
-                path.push((k.label().to_owned(), Some(Route::Kind(k))));
-            }
-        };
-        match &self.route {
-            Route::Home => {}
-            Route::Kind(k) => push_kind(&mut path, Some(*k)),
-            Route::SeriesDetail(_) => {
-                if let Some(s) = &self.series {
-                    push_kind(&mut path, kind_of(s.library_id));
-                    path.push((s.name.clone(), Some(self.route.clone())));
-                }
-            }
-            Route::BookDetail(_) => {
-                if let Some(b) = &self.book {
-                    push_kind(&mut path, kind_of(b.library_id));
-                    if let (Some(id), Some(name)) = (b.series_id, &b.series_name) {
-                        path.push((name.clone(), Some(Route::SeriesDetail(id))));
-                    }
-                    path.push((b.title.clone(), Some(self.route.clone())));
-                }
-            }
-            Route::Table => path.push(("Metadata table".to_owned(), Some(self.route.clone()))),
-            Route::Settings => path.push(("Settings".to_owned(), Some(self.route.clone()))),
-            Route::Device(mount) => {
-                let name = self
-                    .devices
-                    .iter()
-                    .find(|d| &d.mount == mount)
-                    .map_or("Device", |d| d.kind.label());
-                path.push((name.to_owned(), Some(self.route.clone())));
-            }
-        }
+        self.trail(&self.route, &mut path);
         if self.searching() {
             path.push(("Search".to_owned(), Some(self.route.clone())));
         }
@@ -473,6 +467,53 @@ impl App {
             last.1 = None;
         }
         path
+    }
+
+    /// Entries of the breadcrumb below "Home" that lead to `route`.
+    fn trail(&self, route: &Route, path: &mut Vec<(String, Option<Route>)>) {
+        let kind_of = |library_id: Id| {
+            self.libraries
+                .iter()
+                .find(|l| l.id == library_id)
+                .map(|l| l.kind)
+        };
+        let push_kind = |path: &mut Vec<_>, kind: Option<LibraryKind>| {
+            if let Some(k) = kind {
+                path.push((k.label().to_owned(), Some(Route::Kind(k))));
+            }
+        };
+        match route {
+            Route::Home => {}
+            Route::Kind(k) => push_kind(path, Some(*k)),
+            Route::SeriesDetail(_) => {
+                if let Some(s) = &self.series {
+                    push_kind(path, kind_of(s.library_id));
+                    path.push((s.name.clone(), Some(route.clone())));
+                }
+            }
+            Route::BookDetail(_) => {
+                if let Some(b) = &self.book {
+                    push_kind(path, kind_of(b.library_id));
+                    if let (Some(id), Some(name)) = (b.series_id, &b.series_name) {
+                        path.push((name.clone(), Some(Route::SeriesDetail(id))));
+                    }
+                    path.push((b.title.clone(), Some(route.clone())));
+                }
+            }
+            Route::Table(scope) => {
+                self.trail(&scope.route(), path);
+                path.push(("Edit metadata".to_owned(), Some(route.clone())));
+            }
+            Route::Settings => path.push(("Settings".to_owned(), Some(route.clone()))),
+            Route::Device(mount) => {
+                let name = self
+                    .devices
+                    .iter()
+                    .find(|d| &d.mount == mount)
+                    .map_or("Device", |d| d.kind.label());
+                path.push((name.to_owned(), Some(route.clone())));
+            }
+        }
     }
 
     /// Reload the data shown by the current route.
@@ -549,12 +590,27 @@ impl App {
                     self.series_books = book_cards(db.books(&q)?);
                 }
                 Route::BookDetail(id) => self.book = Some(db.book(*id)?),
-                Route::Table => {
-                    let q = BookQuery {
+                Route::Table(scope) => {
+                    let mut q = BookQuery {
                         search,
                         sort: self.config.sort,
                         ..Default::default()
                     };
+                    match *scope {
+                        TableScope::All => {}
+                        TableScope::Kind(k) => q.scope = Scope::Kind(k),
+                        TableScope::Series(id) => {
+                            // The breadcrumb shows the name of the series.
+                            self.series = Some(db.series(id)?);
+                            q.series_id = Some(id);
+                        }
+                        TableScope::Book(id) => {
+                            let book = db.book(id)?;
+                            self.book = Some(book.clone());
+                            self.table.set_books(vec![book]);
+                            return Ok(());
+                        }
+                    }
                     self.table.set_books(db.books(&q)?);
                 }
                 Route::Settings => {}
@@ -1753,6 +1809,16 @@ mod tests {
         assert!(Route::Kind(LibraryKind::Manga).is_grid());
         assert!(!Route::Settings.is_grid());
         assert!(Route::BookDetail(1).is_searchable());
-        assert!(!Route::Table.is_searchable());
+        assert!(!Route::Table(TableScope::All).is_searchable());
+    }
+
+    #[test]
+    fn table_scope_follows_the_breadcrumb() {
+        assert_eq!(TableScope::of(&Route::SeriesDetail(7)), TableScope::Series(7));
+        assert_eq!(TableScope::Series(7).route(), Route::SeriesDetail(7));
+        let kind = TableScope::Kind(LibraryKind::Manga);
+        assert_eq!(TableScope::of(&Route::Table(kind)), kind);
+        assert_eq!(TableScope::of(&Route::Settings), TableScope::All);
+        assert_eq!(TableScope::All.route(), Route::Home);
     }
 }

@@ -1,4 +1,4 @@
-use crate::app::{App, Message, Route};
+use crate::app::{App, Message, Route, TableScope};
 use crate::theme;
 use iced::widget::{Space, button, container, row, text, text_input};
 use iced::{Alignment, Element, Length};
@@ -39,10 +39,11 @@ fn more_menu(app: &App) -> Element<'_, Message> {
     };
     let menu = container(
         iced::widget::column![
+            // Edits the books of the current breadcrumb (a series, a library type…).
             entry(
-                "Metadata table",
-                Route::Table,
-                matches!(app.route, Route::Table)
+                "Edit metadata",
+                Route::Table(TableScope::of(&app.route)),
+                matches!(app.route, Route::Table(_))
             ),
             entry("Settings", Route::Settings, app.route == Route::Settings),
         ]

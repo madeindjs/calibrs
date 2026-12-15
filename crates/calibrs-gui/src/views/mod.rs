@@ -95,7 +95,7 @@ fn main_content(app: &App) -> Element<'_, Message> {
             app.scroll_y,
             app.anim_elapsed,
         ),
-        Route::Table => table::view(app),
+        Route::Table(_) => table::view(app),
         Route::SeriesDetail(_) => series_detail::view(app),
         Route::BookDetail(_) => book_detail::view(app),
         Route::Settings => settings::view(app),

@@ -51,6 +51,14 @@ impl Route {
         )
     }
 
+    /// Without any library yet, Home is replaced by the form adding one.
+    pub fn landing(self, has_libraries: bool) -> Route {
+        match self {
+            Route::Home if !has_libraries => Route::AddLibrary,
+            route => route,
+        }
+    }
+
     /// Routes managing the library folders.
     pub fn is_libraries(&self) -> bool {
         matches!(
@@ -587,8 +595,8 @@ impl App {
         };
         app.table.set_visible_from_keys(&app.config.table_columns);
         app.reload_libraries();
-        if app.libraries.is_empty() && app.db.is_ok() {
-            app.route = Route::AddLibrary;
+        if app.db.is_ok() {
+            app.route = Route::Home.landing(!app.libraries.is_empty());
         }
         app.reload();
         // Pick up changes made while the app was closed.
@@ -912,7 +920,7 @@ impl App {
             // The item disappeared (rescan, edit): go back to a safe place.
             self.route = match self.route {
                 Route::LibrarySettings(_) => Route::Libraries,
-                _ => Route::Home,
+                _ => Route::Home.landing(!self.libraries.is_empty()),
             };
             self.reload();
         } else {
@@ -921,6 +929,7 @@ impl App {
     }
 
     fn navigate(&mut self, route: Route) -> Task<Message> {
+        let route = route.landing(!self.libraries.is_empty() || self.db.is_err());
         if route != self.route {
             self.anim_elapsed = 0.0;
             self.anim_start = None;
@@ -1837,7 +1846,13 @@ impl App {
                     let r = db.remove_library(id);
                     self.report(r);
                     self.reload_libraries();
-                    return self.navigate(Route::Libraries);
+                    // The last one gone, the Add library form is shown instead.
+                    let route = if self.libraries.is_empty() {
+                        Route::AddLibrary
+                    } else {
+                        Route::Libraries
+                    };
+                    return self.navigate(route);
                 }
             }
             Message::ConfirmRemove(id) => self.confirm_remove = id,
@@ -2726,6 +2741,9 @@ mod tests {
         assert!(Route::Kind(LibraryKind::Manga).is_grid());
         assert!(!Route::Settings.is_grid());
         assert!(Route::Libraries.is_grid());
+        assert_eq!(Route::Home.landing(false), Route::AddLibrary);
+        assert_eq!(Route::Home.landing(true), Route::Home);
+        assert_eq!(Route::Libraries.landing(false), Route::Libraries);
         for route in [Route::AddLibrary, Route::LibrarySettings(1)] {
             assert!(!route.is_grid());
             assert!(!route.is_searchable());

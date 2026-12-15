@@ -416,7 +416,25 @@ pub fn view<'a>(
             );
         }
         rows = rows.push(Space::new().height(w.bottom_space));
-        scrollable(container(rows).padding(PADDING).width(Length::Fill))
+        // The block of cards is centered: horizontally (the rows stay aligned with each
+        // other, the last one is not centered on its own) and vertically while it is
+        // shorter than the viewport.
+        let used = w.columns.min(cards.len()).max(1) as f32;
+        let block_width = used * (card_width + CARD_PADDING * 2.0) + (used - 1.0) * SPACING;
+        let block_height = (w.top_space
+            + (w.last_row - w.first_row) as f32 * w.row_height
+            + w.bottom_space
+            - SPACING)
+            .max(0.0);
+        let extra_top = ((size.height - block_height - PADDING * 2.0) / 2.0).max(0.0);
+        scrollable(
+            container(rows.width(block_width))
+                .padding(Padding {
+                    top: PADDING + extra_top,
+                    ..Padding::new(PADDING)
+                })
+                .center_x(Length::Fill),
+        )
             .id(GRID_ID)
             .on_scroll(Message::Scrolled)
             .width(Length::Fill)

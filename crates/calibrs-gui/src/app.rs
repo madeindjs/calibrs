@@ -243,7 +243,6 @@ pub struct App {
 
     pub search: String,
     search_generation: u64,
-    pub sort: SortBy,
     pub scroll_y: f32,
 
     pub cards: Vec<Card>,
@@ -296,7 +295,6 @@ impl App {
             menu_open: false,
             search: String::new(),
             search_generation: 0,
-            sort: SortBy::Title,
             scroll_y: 0.0,
             cards: Vec::new(),
             series: None,
@@ -500,7 +498,7 @@ impl App {
                 let q = BookQuery {
                     scope,
                     search,
-                    sort: self.sort,
+                    sort: self.config.sort,
                     ..Default::default()
                 };
                 self.cards = book_cards(db.books(&q)?);
@@ -526,7 +524,7 @@ impl App {
                 Route::Kind(kind) => {
                     let scope = Scope::Kind(*kind);
                     let mut cards = Vec::new();
-                    for s in db.series_list(scope, None, self.sort)? {
+                    for s in db.series_list(scope, None, self.config.sort)? {
                         let covers = db.series_covers(s.id, 3)?;
                         let mut card = series_card(s, propose);
                         card.cover = covers.first().cloned().or(card.cover);
@@ -536,7 +534,7 @@ impl App {
                     let q = BookQuery {
                         scope,
                         no_series: true,
-                        sort: self.sort,
+                        sort: self.config.sort,
                         ..Default::default()
                     };
                     cards.extend(book_cards(db.books(&q)?));
@@ -554,14 +552,14 @@ impl App {
                 Route::Table => {
                     let q = BookQuery {
                         search,
-                        sort: self.sort,
+                        sort: self.config.sort,
                         ..Default::default()
                     };
                     self.table.set_books(db.books(&q)?);
                 }
                 Route::Settings => {}
                 Route::Device(mount) => {
-                    self.cards = device_cards(self.device_books.get(mount), &self.search, self.sort)
+                    self.cards = device_cards(self.device_books.get(mount), &self.search, self.config.sort)
                 }
             }
             Ok(())
@@ -730,7 +728,8 @@ impl App {
                 }
             }
             Message::SortChanged(sort) => {
-                self.sort = sort;
+                self.config.sort = sort;
+                self.save_config();
                 self.reload();
             }
             Message::CardWidthChanged(w) => self.config.card_width = w,

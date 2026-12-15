@@ -1,7 +1,6 @@
 use crate::app::{App, Message, Route};
 use crate::theme;
-use calibrs_core::model::SortBy;
-use iced::widget::{Space, button, container, pick_list, row, slider, text, text_input};
+use iced::widget::{Space, button, container, row, text, text_input};
 use iced::{Alignment, Element, Length};
 use iced_aw::DropDown;
 
@@ -60,36 +59,29 @@ fn more_menu(app: &App) -> Element<'_, Message> {
         .into()
 }
 
+/// Breadcrumb on the left, search in the middle, "⋮" on the right: both sides take
+/// the same share of the width so the search stays centered in the window.
 pub fn view(app: &App) -> Element<'_, Message> {
-    let mut bar = row![breadcrumb(app), Space::new().width(Length::Fill)]
-        .spacing(10)
-        .align_y(Alignment::Center);
-
-    let grid = app.route.is_grid() && !app.searching();
-    if grid && !matches!(app.route, Route::Home) {
-        bar = bar.push(text("Size").size(12).color(theme::MUTED));
-        bar = bar.push(
-            slider(
-                110.0..=260.0,
-                app.config.card_width,
-                Message::CardWidthChanged,
-            )
-            .on_release(Message::CardWidthReleased)
-            .width(100),
-        );
-        bar = bar.push(pick_list(SortBy::ALL, Some(app.sort), Message::SortChanged).text_size(13));
-    }
-    if app.route != Route::Settings {
-        bar = bar.push(
-            text_input("Search title, author, series…", &app.search)
-                .on_input(Message::SearchChanged)
-                .padding([7, 12])
-                .size(14)
-                .width(320)
-                .style(theme::input),
-        );
-    }
-    bar = bar.push(more_menu(app));
+    let search: Element<'_, Message> = if app.route != Route::Settings {
+        text_input("Search title, author, series…", &app.search)
+            .on_input(Message::SearchChanged)
+            .padding([7, 12])
+            .size(14)
+            .width(320)
+            .style(theme::input)
+            .into()
+    } else {
+        Space::new().into()
+    };
+    let bar = row![
+        container(breadcrumb(app)).width(Length::Fill),
+        search,
+        container(more_menu(app))
+            .width(Length::Fill)
+            .align_right(Length::Fill),
+    ]
+    .spacing(10)
+    .align_y(Alignment::Center);
 
     container(bar).padding([12, 20]).width(Length::Fill).into()
 }

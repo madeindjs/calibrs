@@ -1,5 +1,6 @@
 //! Application paths and user configuration (TOML).
 
+use crate::model::SortBy;
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -46,6 +47,8 @@ pub struct Config {
     pub readers: BTreeMap<String, String>,
     /// Width of the cover cards in the grid, in logical pixels.
     pub card_width: f32,
+    /// Order of the books and series in the grid.
+    pub sort: SortBy,
     /// Rescan libraries automatically when files change on disk.
     pub watch: bool,
     /// Flag EPUB 2 books on their cover and offer to upgrade them to EPUB 3.
@@ -61,6 +64,7 @@ impl Default for Config {
         Config {
             readers: BTreeMap::new(),
             card_width: 170.0,
+            sort: SortBy::Title,
             watch: true,
             propose_epub3: false,
             propose_cbz: false,

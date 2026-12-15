@@ -1,8 +1,9 @@
 use crate::app::{App, Message};
 use crate::theme;
-use calibrs_core::model::{Format, LibraryKind};
+use calibrs_core::model::{Format, LibraryKind, SortBy};
 use iced::widget::{
-    Space, button, column, container, pick_list, row, scrollable, text, text_input, toggler,
+    Space, button, column, container, pick_list, row, scrollable, slider, text, text_input,
+    toggler,
 };
 use iced::{Alignment, Element, Length};
 
@@ -212,9 +213,35 @@ pub fn view(app: &App) -> Element<'_, Message> {
     ]
     .spacing(12);
 
+    let ui = column![
+        row![
+            text("Cover size").size(13).width(120),
+            slider(
+                110.0..=260.0,
+                app.config.card_width,
+                Message::CardWidthChanged,
+            )
+            .on_release(Message::CardWidthReleased)
+            .width(240),
+            text(format!("{:.0} px", app.config.card_width))
+                .size(12)
+                .color(theme::MUTED),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center),
+        row![
+            text("Sort by").size(13).width(120),
+            pick_list(SortBy::ALL, Some(app.config.sort), Message::SortChanged).text_size(13),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center),
+    ]
+    .spacing(12);
+
     scrollable(
         column![
             card("Libraries", libraries(app)),
+            card("UI", ui),
             card("External readers", readers(app)),
             card("Ebooks format", formats),
             card("General", general)

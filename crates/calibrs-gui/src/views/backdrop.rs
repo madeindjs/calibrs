@@ -105,7 +105,11 @@ impl<Message> Widget<Message, Theme, Renderer> for Backdrop<'_> {
                 ..State::default()
             };
         }
-        let target = if self.visible && shown.is_some() { 1.0 } else { 0.0 };
+        let target = if self.visible && shown.is_some() {
+            1.0
+        } else {
+            0.0
+        };
         let moving = self.scrolling && state.opacity > 0.0;
         if state.opacity == target && !moving {
             state.last_frame = None;
@@ -163,8 +167,8 @@ impl<Message> Widget<Message, Theme, Renderer> for Backdrop<'_> {
             while y < b.y + b.height {
                 let h = heights[i % heights.len()];
                 if y + h > b.y {
-                    let mut image = Image::new(self.pages[i % self.pages.len()].handle.clone())
-                        .snap(false);
+                    let mut image =
+                        Image::new(self.pages[i % self.pages.len()].handle.clone()).snap(false);
                     image.opacity = fade;
                     let dest = Rectangle::new(iced::Point::new(b.x, y), Size::new(b.width, h));
                     renderer.draw_image(image, dest, dest);
@@ -195,8 +199,20 @@ impl<Message> Widget<Message, Theme, Renderer> for Backdrop<'_> {
                 },
                 Background::Gradient(
                     Linear::new(std::f32::consts::PI)
-                        .add_stop(0.0, Color { a: fade, ..theme::BG })
-                        .add_stop(1.0, Color { a: 0.0, ..theme::BG })
+                        .add_stop(
+                            0.0,
+                            Color {
+                                a: fade,
+                                ..theme::BG
+                            },
+                        )
+                        .add_stop(
+                            1.0,
+                            Color {
+                                a: 0.0,
+                                ..theme::BG
+                            },
+                        )
                         .into(),
                 ),
             );

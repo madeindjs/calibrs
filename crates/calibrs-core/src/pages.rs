@@ -154,7 +154,11 @@ fn pdf_pages(path: &Path, count: usize) -> Result<Vec<Vec<u8>>> {
         let png = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let page = &pages[i];
             let (_, h) = page.render_dimensions();
-            let scale = if h > 0.0 { (PDF_HEIGHT / h).min(2.0) } else { 1.0 };
+            let scale = if h > 0.0 {
+                (PDF_HEIGHT / h).min(2.0)
+            } else {
+                1.0
+            };
             render(
                 page,
                 &cache,

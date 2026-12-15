@@ -2,8 +2,7 @@ use crate::app::{App, Message};
 use crate::theme;
 use calibrs_core::model::{Format, LibraryKind, PageBackground, SortBy};
 use iced::widget::{
-    Space, button, column, container, pick_list, row, scrollable, slider, text, text_input,
-    toggler,
+    Space, button, column, container, pick_list, row, scrollable, slider, text, text_input, toggler,
 };
 use iced::{Alignment, Element, Length};
 

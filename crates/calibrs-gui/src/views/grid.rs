@@ -6,8 +6,8 @@ use crate::theme;
 use crate::views::book_fx::book;
 use crate::views::fan::{Layer, fan};
 use iced::widget::{
-    Space, button, column, container, hover, image, mouse_area, responsive, row, scrollable,
-    stack, text,
+    Space, button, column, container, hover, image, mouse_area, responsive, row, scrollable, stack,
+    text,
 };
 use iced::{Alignment, Element, Length, Padding, Size, Vector};
 use iced_aw::ContextMenu;
@@ -432,11 +432,10 @@ pub fn view<'a>(
         // shorter than the viewport.
         let used = w.columns.min(cards.len()).max(1) as f32;
         let block_width = used * (card_width + CARD_PADDING * 2.0) + (used - 1.0) * SPACING;
-        let block_height = (w.top_space
-            + (w.last_row - w.first_row) as f32 * w.row_height
-            + w.bottom_space
-            - SPACING)
-            .max(0.0);
+        let block_height =
+            (w.top_space + (w.last_row - w.first_row) as f32 * w.row_height + w.bottom_space
+                - SPACING)
+                .max(0.0);
         let extra_top = ((size.height - block_height - PADDING * 2.0) / 2.0).max(0.0);
         scrollable(
             container(rows.width(block_width))
@@ -446,11 +445,11 @@ pub fn view<'a>(
                 })
                 .center_x(Length::Fill),
         )
-            .id(GRID_ID)
-            .on_scroll(Message::Scrolled)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into()
+        .id(GRID_ID)
+        .on_scroll(Message::Scrolled)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
     })
     .into()
 }

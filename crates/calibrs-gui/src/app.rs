@@ -4,7 +4,7 @@ use crate::table::TableState;
 use crate::views::{self, backdrop::Page, grid::Card};
 use calibrs_core::config::{Config, Paths};
 use calibrs_core::db::BookQuery;
-use calibrs_core::device::{self, Device, DeviceBook};
+use calibrs_core::device::{self, ComicProfile, Device, DeviceBook, KoboModel};
 use calibrs_core::model::*;
 use calibrs_core::scan::{self, ScanEvent, ScanSummary};
 use calibrs_core::{Db, edit, launcher};
@@ -111,6 +111,12 @@ pub enum Message {
     ToggleProposeCbz(bool),
     ConvertBook(Id),
     SendToKobo(Id),
+    SendDialogScreen(ScreenChoice),
+    SendDialogWidth(String),
+    SendDialogHeight(String),
+    SendDialogColor(bool),
+    SendDialogConfirm,
+    SendDialogCancel,
     SentToKobo(Result<PathBuf, String>),
     ConvertSeries(Id),
     CbrsConverted(Vec<Result<bool, String>>),
@@ -255,6 +261,115 @@ fn opt(s: &str) -> Option<String> {
     Some(s.trim().to_owned()).filter(|s| !s.is_empty())
 }
 
+/// Screen offered by the "send a comic" dialog: a known model or any size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScreenChoice {
+    Model(&'static KoboModel),
+    Custom,
+}
+
+impl ScreenChoice {
+    pub fn all() -> Vec<ScreenChoice> {
+        device::KOBO_MODELS
+            .iter()
+            .map(ScreenChoice::Model)
+            .chain([ScreenChoice::Custom])
+            .collect()
+    }
+}
+
+impl std::fmt::Display for ScreenChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ScreenChoice::Model(m) => write!(f, "{} — {}×{}", m.name, m.width, m.height),
+            ScreenChoice::Custom => f.write_str("Custom size"),
+        }
+    }
+}
+
+/// Dialog asking how to prepare a comic before sending it to a Kobo.
+#[derive(Debug, Clone)]
+pub struct SendDialog {
+    pub book: Book,
+    pub device: Device,
+    pub screen: ScreenChoice,
+    pub width: String,
+    pub height: String,
+    pub color: bool,
+}
+
+impl SendDialog {
+    /// Start from the settings last used for this device, else from its model.
+    fn new(book: Book, device: Device, saved: Option<&ComicProfile>) -> Self {
+        let model = device.model.unwrap_or_else(device::default_model);
+        let profile = saved.cloned().unwrap_or_else(|| model.profile());
+        let screen = profile
+            .model
+            .as_deref()
+            .and_then(KoboModel::by_name)
+            .filter(|m| (m.width, m.height) == (profile.width, profile.height))
+            .map_or(ScreenChoice::Custom, ScreenChoice::Model);
+        SendDialog {
+            book,
+            device,
+            screen,
+            width: profile.width.to_string(),
+            height: profile.height.to_string(),
+            color: profile.color,
+        }
+    }
+
+    /// Key of the device in `Config::kobo_comics`.
+    fn device_key(device: &Device) -> String {
+        device
+            .serial
+            .clone()
+            .unwrap_or_else(|| "default".to_owned())
+    }
+
+    fn select(&mut self, screen: ScreenChoice) {
+        self.screen = screen;
+        if let ScreenChoice::Model(m) = screen {
+            self.width = m.width.to_string();
+            self.height = m.height.to_string();
+            self.color = m.color;
+        }
+    }
+
+    /// A size typed by hand no longer matches the model: it becomes custom.
+    fn resized(&mut self) {
+        if let ScreenChoice::Model(m) = self.screen
+            && self.size() != Some((m.width, m.height))
+        {
+            self.screen = ScreenChoice::Custom;
+        }
+    }
+
+    fn size(&self) -> Option<(u32, u32)> {
+        let side = |s: &str| {
+            s.trim()
+                .parse::<u32>()
+                .ok()
+                .filter(|v| (device::MIN_SIDE..=device::MAX_SIDE).contains(v))
+        };
+        Some((side(&self.width)?, side(&self.height)?))
+    }
+
+    /// The settings to send with, or `None` while the size is invalid.
+    pub fn profile(&self) -> Option<ComicProfile> {
+        let (width, height) = self.size()?;
+        Some(ComicProfile {
+            model: match self.screen {
+                ScreenChoice::Model(m) => Some(m.name.to_owned()),
+                ScreenChoice::Custom => None,
+            },
+            width,
+            height,
+            color: self.color,
+        })
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct NewLibrary {
     pub name: String,
@@ -302,6 +417,8 @@ pub struct App {
 
     pub new_library: NewLibrary,
     pub confirm_remove: Option<Id>,
+    /// Open while choosing how to send a comic to a Kobo.
+    pub send_dialog: Option<SendDialog>,
     pub scanning: HashMap<Id, ScanProgress>,
     pending_rescan: HashSet<Id>,
     pub status: Option<String>,
@@ -357,6 +474,7 @@ impl App {
             table: TableState::default(),
             new_library: NewLibrary::default(),
             confirm_remove: None,
+            send_dialog: None,
             scanning: HashMap::new(),
             pending_rescan: HashSet::new(),
             status: None,
@@ -746,6 +864,36 @@ impl App {
             .collect();
     }
 
+    /// Send a book to a device in the background; comics are prepared with `profile`.
+    fn send(&mut self, book: Book, device: Device, profile: Option<ComicProfile>) -> Task<Message> {
+        let right_to_left = self
+            .libraries
+            .iter()
+            .any(|l| l.id == book.library_id && l.kind == LibraryKind::Manga);
+        self.status = Some(format!(
+            "Sending “{}” to the {}…",
+            book.title,
+            device.kind.label()
+        ));
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || {
+                    match (book.format, profile) {
+                        (Format::Epub, _) => device::send_epub(&book.path, &device),
+                        (_, Some(profile)) => {
+                            device::send_comic(&book, &device, &profile, right_to_left)
+                        }
+                        (_, None) => Err(calibrs_core::Error::Unsupported(book.path.clone())),
+                    }
+                    .map_err(|e| e.to_string())
+                })
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()))
+            },
+            Message::SentToKobo,
+        )
+    }
+
     fn save_config(&mut self) {
         let r = self.config.save(&self.paths.config);
         self.report(r);
@@ -948,29 +1096,50 @@ impl App {
                 let Some(book) = self.report(db.book(id)) else {
                     return Task::none();
                 };
-                let right_to_left = self
-                    .libraries
-                    .iter()
-                    .any(|l| l.id == book.library_id && l.kind == LibraryKind::Manga);
-                self.status = Some(format!(
-                    "Sending “{}” to the {}…",
-                    book.title,
-                    device.kind.label()
-                ));
-                return Task::perform(
-                    async move {
-                        tokio::task::spawn_blocking(move || {
-                            match book.format {
-                                Format::Epub => device::send_epub(&book.path, &device),
-                                _ => device::send_comic(&book, &device, right_to_left),
-                            }
-                            .map_err(|e| e.to_string())
-                        })
-                        .await
-                        .unwrap_or_else(|e| Err(e.to_string()))
-                    },
-                    Message::SentToKobo,
-                );
+                if book.format == Format::Epub {
+                    return self.send(book, device, None);
+                }
+                let saved = self
+                    .config
+                    .kobo_comics
+                    .get(&SendDialog::device_key(&device));
+                self.send_dialog = Some(SendDialog::new(book, device, saved));
+            }
+            Message::SendDialogScreen(screen) => {
+                if let Some(d) = &mut self.send_dialog {
+                    d.select(screen);
+                }
+            }
+            Message::SendDialogWidth(v) => {
+                if let Some(d) = &mut self.send_dialog {
+                    d.width = v;
+                    d.resized();
+                }
+            }
+            Message::SendDialogHeight(v) => {
+                if let Some(d) = &mut self.send_dialog {
+                    d.height = v;
+                    d.resized();
+                }
+            }
+            Message::SendDialogColor(color) => {
+                if let Some(d) = &mut self.send_dialog {
+                    d.color = color;
+                }
+            }
+            Message::SendDialogCancel => self.send_dialog = None,
+            Message::SendDialogConfirm => {
+                let Some(profile) = self.send_dialog.as_ref().and_then(SendDialog::profile) else {
+                    return Task::none();
+                };
+                let Some(dialog) = self.send_dialog.take() else {
+                    return Task::none();
+                };
+                self.config
+                    .kobo_comics
+                    .insert(SendDialog::device_key(&dialog.device), profile.clone());
+                self.save_config();
+                return self.send(dialog.book, dialog.device, Some(profile));
             }
             Message::SentToKobo(result) => match result {
                 Ok(path) => {
@@ -1324,6 +1493,13 @@ impl App {
                 let connected: Vec<PathBuf> =
                     self.devices.iter().map(|d| d.mount.clone()).collect();
                 self.device_books.retain(|m, _| connected.contains(m));
+                if self
+                    .send_dialog
+                    .as_ref()
+                    .is_some_and(|d| !connected.contains(&d.device.mount))
+                {
+                    self.send_dialog = None;
+                }
                 let mut tasks = Vec::new();
                 for m in connected {
                     if !self.device_books.contains_key(&m) && self.loading_devices.insert(m.clone())
@@ -1769,6 +1945,63 @@ mod tests {
             added_at: 0,
             meta_locked: false,
             epub_version: Some("2.0".into()),
+        }
+    }
+
+    fn kobo(model: Option<&'static KoboModel>) -> Device {
+        Device {
+            kind: device::DeviceKind::Kobo,
+            mount: PathBuf::from("/Volumes/KOBOeReader"),
+            book_count: None,
+            serial: Some("N1".into()),
+            model,
+        }
+    }
+
+    #[test]
+    fn send_dialog_starts_from_the_connected_model_then_the_saved_settings() {
+        let colour = KoboModel::by_name("Kobo Libra Colour");
+        let d = SendDialog::new(book(ReadStatus::Unread), kobo(colour), None);
+        assert_eq!(d.screen, ScreenChoice::Model(colour.unwrap()));
+        assert_eq!(
+            (d.width.as_str(), d.height.as_str(), d.color),
+            ("1264", "1680", true)
+        );
+
+        let d = SendDialog::new(book(ReadStatus::Unread), kobo(None), None);
+        assert_eq!(d.screen, ScreenChoice::Model(device::default_model()));
+
+        let saved = ComicProfile {
+            model: None,
+            width: 900,
+            height: 1200,
+            color: false,
+        };
+        let d = SendDialog::new(book(ReadStatus::Unread), kobo(colour), Some(&saved));
+        assert_eq!(d.screen, ScreenChoice::Custom);
+        assert_eq!(d.profile(), Some(saved));
+        assert_eq!(SendDialog::device_key(&kobo(None)), "N1");
+    }
+
+    #[test]
+    fn send_dialog_switches_to_custom_and_validates_the_size() {
+        let mut d = SendDialog::new(book(ReadStatus::Unread), kobo(None), None);
+        let clara = KoboModel::by_name("Kobo Clara Colour").unwrap();
+        d.select(ScreenChoice::Model(clara));
+        assert_eq!((d.width.as_str(), d.color), ("1072", true));
+        assert_eq!(d.profile().unwrap().model.as_deref(), Some(clara.name));
+
+        d.width = "1000".into();
+        d.resized();
+        assert_eq!(d.screen, ScreenChoice::Custom);
+        assert_eq!(d.profile().unwrap().model, None);
+        // Choosing "Custom" keeps what was typed.
+        d.select(ScreenChoice::Custom);
+        assert_eq!(d.width, "1000");
+
+        for bad in ["", "abc", "10", "99999"] {
+            d.height = bad.into();
+            assert_eq!(d.profile(), None, "{bad:?}");
         }
     }
 

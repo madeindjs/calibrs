@@ -28,10 +28,13 @@ opposite stance:
 - Cover-first interface inspired by Kavita.
 - Kobo integration with **on-the-fly conversion**: sending an EPUB converts it to
   KEPUB (with [kepubverto](https://github.com/veripublica/kepubverto)) on the
-  device, so only one version of each book is ever stored. CBZ and CBR comics are
-  resized for the e-reader with [comically](https://github.com/nicoburniske/comically),
-  packaged as a fixed-layout EPUB, then converted the same way (right-to-left for
-  manga libraries).
+  device, so only one version of each book is ever stored. When sending CBZ and
+  CBR comics, calibrs asks for the Kobo model (preselected from the connected
+  device and remembered per device) or a custom screen size, and whether to keep
+  the colours. Pages are fitted into that screen, in grayscale tuned for e-ink
+  by [comically](https://github.com/nicoburniske/comically) or in colour for
+  Kaleido screens, packaged as a fixed-layout EPUB, then converted the same way
+  (right-to-left for manga libraries).
 
 Out of scope: calibrs is about **library management only**. It has no built-in
 reader or editor; books open in the system default application, or in a command

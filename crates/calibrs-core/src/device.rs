@@ -30,6 +30,121 @@ pub struct Device {
     pub mount: PathBuf,
     /// Number of book files on the device; `None` until counted.
     pub book_count: Option<usize>,
+    /// Serial number, read from `.kobo/version`.
+    pub serial: Option<String>,
+    /// Model, recognised from the ID in `.kobo/version`.
+    pub model: Option<&'static KoboModel>,
+}
+
+/// A Kobo model and its screen, used to size the comic pages sent to it.
+#[derive(Debug, PartialEq, Eq)]
+pub struct KoboModel {
+    pub name: &'static str,
+    /// Screen size in portrait, in pixels.
+    pub width: u32,
+    pub height: u32,
+    /// Colour (Kaleido) screen.
+    pub color: bool,
+    /// Last digits of the model ID ending `.kobo/version`.
+    ids: &'static [u16],
+}
+
+impl std::fmt::Display for KoboModel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.name)
+    }
+}
+
+const fn model(
+    name: &'static str,
+    (width, height): (u32, u32),
+    color: bool,
+    ids: &'static [u16],
+) -> KoboModel {
+    KoboModel {
+        name,
+        width,
+        height,
+        color,
+        ids,
+    }
+}
+
+/// Known Kobo models, most recent first.
+pub static KOBO_MODELS: &[KoboModel] = &[
+    model("Kobo Libra Colour", (1264, 1680), true, &[390]),
+    model("Kobo Clara Colour", (1072, 1448), true, &[393]),
+    model("Kobo Clara BW", (1072, 1448), false, &[391]),
+    model("Kobo Elipsa 2E", (1404, 1872), false, &[389]),
+    model("Kobo Libra 2", (1264, 1680), false, &[388]),
+    model("Kobo Clara 2E", (1072, 1448), false, &[386]),
+    model("Kobo Elipsa", (1404, 1872), false, &[387]),
+    model("Kobo Sage", (1440, 1920), false, &[383]),
+    model("Kobo Nia", (758, 1024), false, &[382]),
+    model("Kobo Libra H2O", (1264, 1680), false, &[384]),
+    model("Kobo Forma", (1440, 1920), false, &[377, 380]),
+    model("Kobo Clara HD", (1072, 1448), false, &[376]),
+    model("Kobo Aura ONE", (1404, 1872), false, &[373, 381]),
+    model("Kobo Aura H2O Edition 2", (1080, 1440), false, &[374, 378]),
+    model("Kobo Aura Edition 2", (758, 1024), false, &[375, 379]),
+    model("Kobo Glo HD", (1072, 1448), false, &[371]),
+    model("Kobo Aura H2O", (1080, 1430), false, &[370]),
+    model("Kobo Aura", (758, 1024), false, &[360]),
+    model("Kobo Aura HD", (1080, 1440), false, &[350]),
+    model("Kobo Glo", (758, 1024), false, &[330]),
+    model("Kobo Mini", (600, 800), false, &[340]),
+    model("Kobo Touch", (600, 800), false, &[310, 320, 372]),
+];
+
+/// The model used when the device is not recognised.
+pub fn default_model() -> &'static KoboModel {
+    KOBO_MODELS
+        .iter()
+        .find(|m| m.name == "Kobo Libra 2")
+        .expect("Libra 2 is listed")
+}
+
+impl KoboModel {
+    pub fn by_name(name: &str) -> Option<&'static KoboModel> {
+        KOBO_MODELS.iter().find(|m| m.name == name)
+    }
+
+    pub fn profile(&self) -> ComicProfile {
+        ComicProfile {
+            model: Some(self.name.to_owned()),
+            width: self.width,
+            height: self.height,
+            color: self.color,
+        }
+    }
+}
+
+/// How the pages of a comic are prepared for a device.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ComicProfile {
+    /// Name of the [`KoboModel`] the size comes from; `None` for a custom size.
+    pub model: Option<String>,
+    /// Screen size in portrait, in pixels: pages are fitted into it.
+    pub width: u32,
+    pub height: u32,
+    /// Keep the colours instead of converting the pages to grayscale.
+    pub color: bool,
+}
+
+/// Serial number and model read from the content of `.kobo/version`
+/// (`serial,kernel,firmware,…,00000000-0000-0000-0000-000000000390`).
+fn parse_version(version: &str) -> (Option<String>, Option<&'static KoboModel>) {
+    let fields: Vec<&str> = version.trim().split(',').map(str::trim).collect();
+    let serial = fields
+        .first()
+        .filter(|s| !s.is_empty())
+        .map(|s| (*s).to_owned());
+    let model = fields
+        .last()
+        .and_then(|id| id.rsplit('-').next())
+        .and_then(|id| id.parse::<u16>().ok())
+        .and_then(|id| KOBO_MODELS.iter().find(|m| m.ids.contains(&id)));
+    (serial, model)
 }
 
 /// A book file found on a device.
@@ -146,10 +261,17 @@ fn volume_roots() -> Vec<PathBuf> {
 /// Identify the device mounted at `mount`, if it is a supported one.
 pub fn identify(mount: &Path) -> Option<Device> {
     let kobo = mount.join(".kobo");
-    (kobo.join("KoboReader.sqlite").is_file() || kobo.join("version").is_file()).then(|| Device {
+    let version = std::fs::read_to_string(kobo.join("version")).ok();
+    if version.is_none() && !kobo.join("KoboReader.sqlite").is_file() {
+        return None;
+    }
+    let (serial, model) = version.as_deref().map(parse_version).unwrap_or_default();
+    Some(Device {
         kind: DeviceKind::Kobo,
         mount: mount.to_owned(),
         book_count: None,
+        serial,
+        model,
     })
 }
 
@@ -195,16 +317,51 @@ pub fn send_epub(book: &Path, device: &Device) -> Result<PathBuf> {
     write_kepub(book, &epub, device)
 }
 
-/// Send a CBZ (or CBR) comic to a device. The pages are resized for the
-/// e-reader (with `comically`), packaged as a fixed-layout EPUB that carries the
+/// Send a CBZ (or CBR) comic to a device. The pages are fitted into the
+/// screen size of `profile`, packaged as a fixed-layout EPUB that carries the
 /// library's metadata (so the book is recognised on the device), then converted
-/// to KEPUB. The library file is left untouched. `right_to_left` is for manga.
-/// Returns the path written on the device.
-pub fn send_comic(entry: &Book, device: &Device, right_to_left: bool) -> Result<PathBuf> {
+/// to KEPUB. Grayscale pages are tuned for e-ink by `comically`; colour pages
+/// keep their colours. The library file is left untouched. `right_to_left` is
+/// for manga. Returns the path written on the device.
+pub fn send_comic(
+    entry: &Book,
+    device: &Device,
+    profile: &ComicProfile,
+    right_to_left: bool,
+) -> Result<PathBuf> {
     let book = entry.path.as_path();
     if !matches!(Format::from_path(book), Some(Format::Cbz | Format::Cbr)) {
         return Err(Error::Unsupported(book.to_owned()));
     }
+    if !(MIN_SIDE..=MAX_SIDE).contains(&profile.width)
+        || !(MIN_SIDE..=MAX_SIDE).contains(&profile.height)
+    {
+        return Err(Error::Invalid {
+            path: book.to_owned(),
+            reason: format!(
+                "screen size {}×{} is out of range",
+                profile.width, profile.height
+            ),
+        });
+    }
+    let size = (profile.width, profile.height);
+    let epub = if profile.color {
+        crate::comic_epub::color_epub(book, size, right_to_left)?
+    } else {
+        grayscale_epub(book, profile, right_to_left)?
+    };
+    let mut edit = BookEdit::from(entry);
+    edit.language.get_or_insert_with(|| "en-US".to_owned());
+    let epub = metadata::epub_write::patch_epub_bytes(&epub, &edit)?;
+    write_kepub(book, &epub, device)
+}
+
+/// Smallest and largest screen side accepted, in pixels.
+pub const MIN_SIDE: u32 = 200;
+pub const MAX_SIDE: u32 = 4000;
+
+/// Fixed-layout EPUB of grayscale pages tuned for e-ink, made by `comically`.
+fn grayscale_epub(book: &Path, profile: &ComicProfile, right_to_left: bool) -> Result<Vec<u8>> {
     let invalid = |reason: String| Error::Invalid {
         path: book.to_owned(),
         reason,
@@ -212,8 +369,12 @@ pub fn send_comic(entry: &Book, device: &Device, right_to_left: bool) -> Result<
     let work = tempfile::tempdir()?;
     let config = comically_core::ComicConfig {
         device: comically_core::DevicePreset {
-            name: "Kobo Libra 2".into(),
-            dimensions: (1264, 1680),
+            name: profile
+                .model
+                .clone()
+                .unwrap_or_else(|| "Custom".to_owned())
+                .into(),
+            dimensions: (profile.width, profile.height),
         },
         right_to_left,
         output_format: comically_core::OutputFormat::Epub,
@@ -237,10 +398,7 @@ pub fn send_comic(entry: &Book, device: &Device, right_to_left: bool) -> Result<
         name.push(".epub");
         std::fs::read(work.path().join(name))
     })?;
-    let mut edit = BookEdit::from(entry);
-    edit.language.get_or_insert_with(|| "en-US".to_owned());
-    let epub = metadata::epub_write::patch_epub_bytes(&epub, &edit)?;
-    write_kepub(book, &epub, device)
+    Ok(epub)
 }
 
 /// Convert an EPUB to KEPUB and write it atomically into the device's
@@ -301,6 +459,8 @@ mod tests {
             kind: DeviceKind::Kobo,
             mount,
             book_count: None,
+            serial: Some("N1".into()),
+            model: None,
         }
     }
 
@@ -383,7 +543,7 @@ mod tests {
             epub_version: None,
         };
 
-        let sent = send_comic(&entry, &device, true).unwrap();
+        let sent = send_comic(&entry, &device, &default_model().profile(), true).unwrap();
         assert_eq!(
             sent,
             device.mount.join("calibrs/My Comic. Vol 1.kepub.epub")
@@ -413,6 +573,7 @@ mod tests {
                     ..entry.clone()
                 },
                 &device,
+                &default_model().profile(),
                 false
             ),
             Err(Error::Unsupported(_))
@@ -442,12 +603,143 @@ mod tests {
         );
     }
 
+    fn comic_entry(path: &Path) -> Book {
+        Book {
+            path: path.to_owned(),
+            format: Format::Cbz,
+            title: "Couleurs".into(),
+            authors: vec!["Jane Doe".into()],
+            series_name: None,
+            series_index: None,
+            id: 1,
+            library_id: 1,
+            series_id: None,
+            size: 0,
+            mtime: 0,
+            volume: None,
+            chapter: None,
+            description: None,
+            language: None,
+            publisher: None,
+            published_at: None,
+            page_count: None,
+            cover_path: None,
+            read_status: crate::model::ReadStatus::Unread,
+            added_at: 0,
+            meta_locked: false,
+            epub_version: None,
+        }
+    }
+
+    /// Decoded images of a sent book, in reading order.
+    fn sent_pages(path: &Path) -> Vec<image::DynamicImage> {
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
+        let mut names: Vec<String> = zip
+            .file_names()
+            .flatten()
+            .filter(|n| n.ends_with(".jpg"))
+            .map(|n| n.into_owned())
+            .collect();
+        names.sort();
+        names
+            .iter()
+            .map(|n| {
+                let mut bytes = Vec::new();
+                std::io::Read::read_to_end(&mut zip.by_name(n).unwrap(), &mut bytes).unwrap();
+                image::load_from_memory(&bytes).unwrap()
+            })
+            .collect()
+    }
+
+    fn colour_comic(path: &Path) {
+        let page = |rgb: [u8; 3]| {
+            let img = image::RgbImage::from_pixel(600, 900, image::Rgb(rgb));
+            let mut png = Vec::new();
+            img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+                .unwrap();
+            png
+        };
+        let (red, blue) = (page([220, 20, 20]), page([20, 20, 220]));
+        metadata::testutil::write_zip(path, &[("10.png", &blue), ("2.png", &red)]);
+    }
+
+    #[test]
+    fn send_comic_in_colour_keeps_colours_and_fits_the_screen() {
+        let dir = tempfile::tempdir().unwrap();
+        let device = fake_kobo(dir.path());
+        let book = dir.path().join("Couleurs.cbz");
+        colour_comic(&book);
+        let profile = KoboModel::by_name("Kobo Clara Colour").unwrap().profile();
+        assert!(profile.color);
+
+        let sent = send_comic(&comic_entry(&book), &device, &profile, false).unwrap();
+        let pages = sent_pages(&sent);
+        assert_eq!(pages.len(), 2);
+        // Natural order: "2.png" before "10.png".
+        let first = pages[0].to_rgb8();
+        let p = first.get_pixel(10, 10);
+        assert!(p[0] > 180 && p[2] < 80, "first page should be red: {p:?}");
+        for page in &pages {
+            assert_eq!(page.color(), image::ColorType::Rgb8);
+            // 600×900 fitted into 1072×1448: limited by the height.
+            assert_eq!((page.width(), page.height()), (965, 1448));
+        }
+        let meta = metadata::extract(&sent).unwrap().meta;
+        assert_eq!(meta.title.as_deref(), Some("Couleurs"));
+        assert_eq!(meta.authors, vec!["Jane Doe".to_owned()]);
+    }
+
+    #[test]
+    fn send_comic_in_grayscale_uses_the_custom_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let device = fake_kobo(dir.path());
+        let book = dir.path().join("Gris.cbz");
+        colour_comic(&book);
+        let profile = ComicProfile {
+            model: None,
+            width: 400,
+            height: 500,
+            color: false,
+        };
+        let sent = send_comic(&comic_entry(&book), &device, &profile, false).unwrap();
+        for page in sent_pages(&sent) {
+            assert_eq!(page.color(), image::ColorType::L8);
+            assert!(page.width() <= 400 && page.height() <= 500);
+            assert!(page.width() == 400 || page.height() == 500);
+        }
+
+        let tiny = ComicProfile {
+            width: 10,
+            ..profile
+        };
+        assert!(matches!(
+            send_comic(&comic_entry(&book), &device, &tiny, false),
+            Err(Error::Invalid { .. })
+        ));
+    }
+
+    #[test]
+    fn reads_serial_and_model_from_version() {
+        let (serial, model) = parse_version(
+            "N4182312345678,4.1.15,4.38.21908,4.1.15,4.1.15,00000000-0000-0000-0000-000000000393",
+        );
+        assert_eq!(serial.as_deref(), Some("N4182312345678"));
+        assert_eq!(model.map(|m| m.name), Some("Kobo Clara Colour"));
+        assert_eq!(parse_version("N1,3.0,4.0"), (Some("N1".into()), None));
+        assert_eq!(parse_version(""), (None, None));
+        assert!(KOBO_MODELS.iter().all(|m| m.width < m.height));
+    }
+
     #[test]
     fn detects_kobo_volume() {
         let dir = tempfile::tempdir().unwrap();
         let kobo = dir.path().join("KOBOeReader");
         std::fs::create_dir_all(kobo.join(".kobo")).unwrap();
-        std::fs::write(kobo.join(".kobo/version"), "N1,3.0,4.0").unwrap();
+        std::fs::write(
+            kobo.join(".kobo/version"),
+            "N4282412345678,4.1.15,4.42.23296,4.1.15,4.1.15,00000000-0000-0000-0000-000000000390\n",
+        )
+        .unwrap();
         std::fs::create_dir_all(dir.path().join("USB STICK")).unwrap();
 
         let devices = detect_in(&[dir.path().to_owned()]);
@@ -456,7 +748,9 @@ mod tests {
             vec![Device {
                 kind: DeviceKind::Kobo,
                 mount: kobo,
-                book_count: None
+                book_count: None,
+                serial: Some("N4282412345678".into()),
+                model: KoboModel::by_name("Kobo Libra Colour"),
             }]
         );
     }

@@ -1,5 +1,6 @@
 //! Application paths and user configuration (TOML).
 
+use crate::device::ComicProfile;
 use crate::model::{PageBackground, SortBy};
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
@@ -59,6 +60,9 @@ pub struct Config {
     pub propose_cbz: bool,
     /// Columns shown in the metadata table (empty = defaults).
     pub table_columns: Vec<String>,
+    /// How comics were last prepared for each Kobo, by serial number
+    /// (`default` for a device without one).
+    pub kobo_comics: BTreeMap<String, ComicProfile>,
 }
 
 impl Default for Config {
@@ -72,6 +76,7 @@ impl Default for Config {
             propose_epub3: false,
             propose_cbz: false,
             table_columns: Vec::new(),
+            kobo_comics: BTreeMap::new(),
         }
     }
 }
@@ -117,6 +122,15 @@ mod tests {
             ..Default::default()
         };
         c.readers.insert("cbz".into(), "mcomix {}".into());
+        c.kobo_comics.insert(
+            "N4282412345678".into(),
+            ComicProfile {
+                model: None,
+                width: 1000,
+                height: 1400,
+                color: true,
+            },
+        );
         c.save(&path).unwrap();
         assert_eq!(Config::load(&path).unwrap(), c);
     }

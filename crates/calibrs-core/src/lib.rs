@@ -8,6 +8,7 @@ pub use error::{Error, Result};
 pub mod db;
 
 pub use db::Db;
+mod comic_epub;
 pub mod config;
 pub mod device;
 pub mod edit;

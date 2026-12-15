@@ -5,6 +5,7 @@ pub mod book_detail;
 pub mod book_fx;
 pub mod fan;
 pub mod grid;
+pub mod send_dialog;
 pub mod series_detail;
 pub mod settings;
 pub mod table;
@@ -30,6 +31,10 @@ pub fn view(app: &App) -> Element<'_, Message> {
     };
 
     let body = column![toolbar::view(app), transition(app, content)].height(Length::Fill);
+    let body: Element<'_, Message> = match &app.send_dialog {
+        Some(dialog) => send_dialog::overlay(dialog, body.into()),
+        None => body.into(),
+    };
     match &app.status {
         Some(status) => stack![
             body,
@@ -53,7 +58,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
             .padding(16),
         ]
         .into(),
-        None => body.into(),
+        None => body,
     }
 }
 

@@ -195,7 +195,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         None => details(app, book),
     };
     stack![
-        backdrop(app.backdrop_pages(&book.path)),
+        backdrop(app.backdrop_pages(&book.path)).scrolling(app.scrolling_pages()),
         scrollable(
             row![
                 column![cover, Space::new()].spacing(0),

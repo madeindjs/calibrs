@@ -116,7 +116,13 @@ fn hover_backdrop<'a>(app: &'a App, content: Element<'a, Message>) -> Element<'a
         .as_deref()
         .map_or(&[][..], |p| app.backdrop_pages(p));
     let visible = app.hovered.is_some() && app.hovered == app.hover_backdrop;
-    stack![backdrop::backdrop(pages).visible(visible), content].into()
+    stack![
+        backdrop::backdrop(pages)
+            .visible(visible)
+            .scrolling(app.scrolling_pages()),
+        content
+    ]
+    .into()
 }
 
 fn device_empty_state(app: &App) -> Element<'_, Message> {

@@ -32,12 +32,14 @@ pub struct Page {
 pub struct Backdrop<'a> {
     pages: &'a [Page],
     visible: bool,
+    scrolling: bool,
 }
 
 pub fn backdrop(pages: &[Page]) -> Backdrop<'_> {
     Backdrop {
         pages,
         visible: true,
+        scrolling: true,
     }
 }
 
@@ -45,6 +47,12 @@ impl Backdrop<'_> {
     /// Fade the pages out (they are kept so the fade can be drawn).
     pub fn visible(mut self, visible: bool) -> Self {
         self.visible = visible;
+        self
+    }
+
+    /// Still pages only redraw while they fade.
+    pub fn scrolling(mut self, scrolling: bool) -> Self {
+        self.scrolling = scrolling;
         self
     }
 }
@@ -98,13 +106,16 @@ impl<Message> Widget<Message, Theme, Renderer> for Backdrop<'_> {
             };
         }
         let target = if self.visible && shown.is_some() { 1.0 } else { 0.0 };
-        if state.opacity == 0.0 && target == 0.0 {
+        let moving = self.scrolling && state.opacity > 0.0;
+        if state.opacity == target && !moving {
             state.last_frame = None;
             return;
         }
         if let Event::Window(window::Event::RedrawRequested(now)) = event {
             let start = *state.start.get_or_insert(*now);
-            state.elapsed = now.saturating_duration_since(start).as_secs_f32();
+            if self.scrolling {
+                state.elapsed = now.saturating_duration_since(start).as_secs_f32();
+            }
             let dt = state
                 .last_frame
                 .map_or(0.0, |p| now.saturating_duration_since(p).as_secs_f32());

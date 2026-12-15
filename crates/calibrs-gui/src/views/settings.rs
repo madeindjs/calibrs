@@ -1,6 +1,6 @@
 use crate::app::{App, Message};
 use crate::theme;
-use calibrs_core::model::{Format, LibraryKind, SortBy};
+use calibrs_core::model::{Format, LibraryKind, PageBackground, SortBy};
 use iced::widget::{
     Space, button, column, container, pick_list, row, scrollable, slider, text, text_input,
     toggler,
@@ -232,6 +232,20 @@ pub fn view(app: &App) -> Element<'_, Message> {
         row![
             text("Sort by").size(13).width(120),
             pick_list(SortBy::ALL, Some(app.config.sort), Message::SortChanged).text_size(13),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center),
+        row![
+            text("Page background").size(13).width(120),
+            pick_list(
+                PageBackground::ALL,
+                Some(app.config.page_background),
+                Message::PageBackgroundChanged,
+            )
+            .text_size(13),
+            text("Pages of the book behind its details and the hovered cover")
+                .size(12)
+                .color(theme::MUTED),
         ]
         .spacing(10)
         .align_y(Alignment::Center),

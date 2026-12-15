@@ -286,6 +286,36 @@ impl fmt::Display for SortBy {
     }
 }
 
+/// Pages of a book shown behind its detail page and behind the hovered card.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PageBackground {
+    /// The pages slowly scroll.
+    #[default]
+    Scrolling,
+    /// The pages stay still.
+    Still,
+    Off,
+}
+
+impl PageBackground {
+    pub const ALL: &'static [PageBackground] = &[
+        PageBackground::Scrolling,
+        PageBackground::Still,
+        PageBackground::Off,
+    ];
+}
+
+impl fmt::Display for PageBackground {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            PageBackground::Scrolling => "Scrolling pages",
+            PageBackground::Still => "Still pages",
+            PageBackground::Off => "Off",
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -86,6 +86,7 @@ Set `CALIBRS_HOME` to keep everything in a single folder.
 # config.toml
 card_width = 170.0
 watch = true
+page_background = "scrolling" # or "still", "off"
 
 [readers]
 cbz = "mcomix {}"

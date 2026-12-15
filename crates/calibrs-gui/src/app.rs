@@ -94,6 +94,7 @@ pub enum Message {
     SearchChanged(String),
     SearchDebounced(u64),
     SortChanged(SortBy),
+    PageBackgroundChanged(PageBackground),
     CardWidthChanged(f32),
     CardWidthReleased,
 
@@ -680,8 +681,16 @@ impl App {
         }
     }
 
+    /// Whether the backdrop pages scroll (otherwise they stay still).
+    pub fn scrolling_pages(&self) -> bool {
+        self.config.page_background == PageBackground::Scrolling
+    }
+
     /// Pages of `path` shown as a backdrop, empty until they are loaded.
     pub fn backdrop_pages(&self, path: &std::path::Path) -> &[Page] {
+        if self.config.page_background == PageBackground::Off {
+            return &[];
+        }
         self.backdrops
             .iter()
             .find(|(p, _)| p == path)
@@ -690,6 +699,9 @@ impl App {
 
     /// Load the backdrop of a book unless it is cached (then mark it as recently used).
     fn request_backdrop(&mut self, path: PathBuf) -> Task<Message> {
+        if self.config.page_background == PageBackground::Off {
+            return Task::none();
+        }
         if let Some(i) = self.backdrops.iter().position(|(p, _)| *p == path) {
             let entry = self.backdrops.remove(i);
             self.backdrops.push(entry);
@@ -832,6 +844,10 @@ impl App {
                         AbsoluteOffset { x: 0.0, y: 0.0 },
                     );
                 }
+            }
+            Message::PageBackgroundChanged(mode) => {
+                self.config.page_background = mode;
+                self.save_config();
             }
             Message::SortChanged(sort) => {
                 self.config.sort = sort;

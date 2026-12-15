@@ -39,12 +39,20 @@ pub struct BookFx<'a, Message> {
     strength: f32,
     /// How fast the tilt follows the cursor (higher = snappier).
     stiffness: f32,
+    /// Shadow cast at rest on what lies beneath (piles), as (opacity, offset).
+    rest_shadow: Option<(f32, Vector)>,
 }
 
 impl<Message> BookFx<'_, Message> {
     /// Tilt and lift less (below 1) or more than a single book.
     pub fn strength(mut self, strength: f32) -> Self {
         self.strength = strength;
+        self
+    }
+
+    /// Cast a shadow even when not hovered, onto the covers beneath in a pile.
+    pub fn rest_shadow(mut self, opacity: f32, offset: Vector) -> Self {
+        self.rest_shadow = Some((opacity, offset));
         self
     }
 
@@ -64,6 +72,7 @@ pub fn book<'a, Message>(
         content: content.into(),
         strength: 1.0,
         stiffness: STIFFNESS,
+        rest_shadow: None,
     }
 }
 
@@ -233,7 +242,7 @@ impl<Message> Widget<Message, Theme, Renderer> for BookFx<'_, Message> {
         let pose = Pose::new(b, s.nx * tilt, s.ny * tilt, t, lift);
 
         match &self.cover {
-            Some(handle) => draw_cover(renderer, handle, &pose),
+            Some(handle) => draw_cover(renderer, handle, &pose, self.rest_shadow),
             None => draw_flat_shadow(renderer, b, t, lift),
         }
 
@@ -396,12 +405,31 @@ fn draw_crease(renderer: &mut Renderer, b: Rectangle) {
     );
 }
 
-fn draw_cover(renderer: &mut Renderer, handle: &image::Handle, pose: &Pose) {
+fn draw_cover(
+    renderer: &mut Renderer,
+    handle: &image::Handle,
+    pose: &Pose,
+    rest: Option<(f32, Vector)>,
+) {
     let t = pose.t;
     let bbox = pose.bounding_box();
 
-    // Shadow slides opposite to the pushed side, growing with hover.
-    if t > 0.0 {
+    // Shadow slides opposite to the pushed side, growing with hover. A cover with a
+    // resting shadow starts from it and blends into the hover one.
+    if t > 0.0 || rest.is_some() {
+        let hover_offset = Vector::new(-pose.nx * 6.0, 4.0 + 6.0 - pose.ny * 5.0);
+        let (opacity, offset, blur) = match rest {
+            Some((alpha, at_rest)) => (
+                alpha + (0.5 - alpha) * t,
+                at_rest * (1.0 - t) + hover_offset * t,
+                8.0 + 9.0 * t,
+            ),
+            None => (
+                0.2 + 0.3 * t,
+                Vector::new(-pose.nx * 6.0 * t, 4.0 + 6.0 * t - pose.ny * 5.0 * t),
+                5.0 + 12.0 * t,
+            ),
+        };
         renderer.fill_quad(
             Quad {
                 bounds: bbox,
@@ -410,9 +438,9 @@ fn draw_cover(renderer: &mut Renderer, handle: &image::Handle, pose: &Pose) {
                     ..Border::default()
                 },
                 shadow: Shadow {
-                    color: black(0.2 + 0.3 * t),
-                    offset: Vector::new(-pose.nx * 6.0 * t, 4.0 + 6.0 * t - pose.ny * 5.0 * t),
-                    blur_radius: 5.0 + 12.0 * t,
+                    color: black(opacity),
+                    offset,
+                    blur_radius: blur,
                 },
                 snap: false,
             },

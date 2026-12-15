@@ -144,6 +144,10 @@ pub fn window(width: f32, height: f32, card_width: f32, count: usize, scroll_y: 
 const PILE_FRONT: f32 = 0.86;
 /// Offset between two stacked covers, as a share of the card.
 const PILE_STEP: f32 = 0.07;
+/// Shadow a cover of a pile casts on the one beneath: the covers beneath peek out
+/// at the top and on the right, so the shadow leans that way.
+const PILE_SHADOW: f32 = 0.45;
+const PILE_SHADOW_OFFSET: Vector = Vector::new(3.0, -3.0);
 
 /// Covers laid on top of each other: the main one in front, two others peeking out
 /// behind. They fan out one after the other when the pile appears (`time` seconds
@@ -167,13 +171,20 @@ fn pile<'a>(card: &'a Card, backs: &'a [PathBuf], width: f32, time: f32) -> Elem
         // Farther covers tilt less and lag behind, so the pile does not move as a block.
         let (strength, stiffness) = if k == 1 { (0.7, 10.0) } else { (0.45, 6.5) };
         let sheet: Element<'a, Message> = match backs.get(k - 1) {
-            Some(path) => book(
-                Some(image::Handle::from_path(path)),
-                Space::new().width(fw).height(fh),
-            )
-            .strength(strength)
-            .stiffness(stiffness)
-            .into(),
+            Some(path) => {
+                let sheet = book(
+                    Some(image::Handle::from_path(path)),
+                    Space::new().width(fw).height(fh),
+                )
+                .strength(strength)
+                .stiffness(stiffness);
+                // Only the middle cover has another one beneath it.
+                if k == 1 {
+                    sheet.rest_shadow(PILE_SHADOW, PILE_SHADOW_OFFSET).into()
+                } else {
+                    sheet.into()
+                }
+            }
             None => book(
                 None,
                 container(Space::new())
@@ -197,11 +208,15 @@ fn pile<'a>(card: &'a Card, backs: &'a [PathBuf], width: f32, time: f32) -> Elem
         });
     }
     layers.push(Layer {
-        content: container(single_cover(card, fw))
-            .width(width)
-            .height(height)
-            .align_bottom(Length::Fill)
-            .into(),
+        content: container(single_cover(
+            card,
+            fw,
+            Some((PILE_SHADOW, PILE_SHADOW_OFFSET)),
+        ))
+        .width(width)
+        .height(height)
+        .align_bottom(Length::Fill)
+        .into(),
         entrance: Vector::ZERO,
         hover: Vector::ZERO,
     });
@@ -211,11 +226,16 @@ fn pile<'a>(card: &'a Card, backs: &'a [PathBuf], width: f32, time: f32) -> Elem
 fn cover<'a>(card: &'a Card, width: f32, time: f32) -> Element<'a, Message> {
     match &card.pile {
         Some(backs) => pile(card, backs, width, time),
-        None => single_cover(card, width),
+        None => single_cover(card, width, None),
     }
 }
 
-fn single_cover<'a>(card: &'a Card, width: f32) -> Element<'a, Message> {
+/// One cover with its badges; `rest_shadow` is cast on the covers beneath it in a pile.
+fn single_cover<'a>(
+    card: &'a Card,
+    width: f32,
+    rest_shadow: Option<(f32, Vector)>,
+) -> Element<'a, Message> {
     let height = width * 1.5;
     let handle = card.cover.as_ref().map(image::Handle::from_path);
     let base: Element<'a, Message> = match &handle {
@@ -308,7 +328,11 @@ fn single_cover<'a>(card: &'a Card, width: f32) -> Element<'a, Message> {
         ),
         None => layers,
     };
-    book(handle, interactive).into()
+    let cover = book(handle, interactive);
+    match rest_shadow {
+        Some((opacity, offset)) => cover.rest_shadow(opacity, offset).into(),
+        None => cover.into(),
+    }
 }
 
 fn initials(title: &str) -> String {

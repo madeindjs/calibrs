@@ -1,5 +1,6 @@
 use crate::app::{App, Message, Route};
 use crate::theme;
+use calibrs_core::model::Scope;
 use iced::widget::{Space, button, column, container, progress_bar, row, scrollable, text};
 use iced::{Alignment, Element, Length};
 
@@ -33,48 +34,44 @@ fn section<'a>(label: &'a str) -> Element<'a, Message> {
 }
 
 pub fn view(app: &App) -> Element<'_, Message> {
-    let current = app.route.library();
-    let in_all =
-        current.is_none() && app.route.is_grid() || matches!(app.route, Route::Authors(None));
-    let mut items = column![
-        section("BROWSE"),
-        nav_count(
-            "Series",
-            Some(app.totals.0),
-            Route::Series(None),
-            in_all && matches!(app.route, Route::Series(_))
-        ),
-        nav_count(
-            "Books",
-            Some(app.totals.1),
+    let scope = app.route.scope();
+    let mut items = column![section("LIBRARY")].spacing(2);
+    // One entry per library type that has at least one library.
+    for (kind, count) in &app.kind_counts {
+        if !app.libraries.iter().any(|l| l.kind == *kind) {
+            continue;
+        }
+        let target = Scope::Kind(*kind);
+        let route = if kind.folder_is_series() {
+            Route::Series(target)
+        } else {
             Route::Books {
-                library: None,
-                author: None
-            },
-            in_all && matches!(app.route, Route::Books { .. })
-        ),
-        nav_count(
-            "Authors",
-            Some(app.totals.2),
-            Route::Authors(None),
-            matches!(app.route, Route::Authors(None))
-        ),
-        section("EDIT"),
-        nav(
+                scope: target,
+                author: None,
+            }
+        };
+        items = items.push(nav_count(
+            kind.label(),
+            Some(*count),
+            route,
+            scope == target && app.route.is_browse(),
+        ));
+    }
+    let mut items = items
+        .push(section("EDIT"))
+        .push(nav(
             "Metadata table",
-            Route::Table(None),
-            matches!(app.route, Route::Table(_))
-        ),
-        section("LIBRARIES"),
-    ]
-    .spacing(2);
+            Route::Table(Scope::All),
+            matches!(app.route, Route::Table(_)),
+        ))
+        .push(section("LIBRARIES"));
 
     for lib in &app.libraries {
         let route = if lib.kind.folder_is_series() {
-            Route::Series(Some(lib.id))
+            Route::Series(Scope::Library(lib.id))
         } else {
             Route::Books {
-                library: Some(lib.id),
+                scope: Scope::Library(lib.id),
                 author: None,
             }
         };
@@ -99,7 +96,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
                 .on_press(Message::Navigate(route))
                 .width(Length::Fill)
                 .padding([8, 12])
-                .style(theme::nav(current == Some(lib.id))),
+                .style(theme::nav(scope == Scope::Library(lib.id))),
         );
     }
     if app.libraries.is_empty() {

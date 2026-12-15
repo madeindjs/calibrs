@@ -17,28 +17,36 @@ use std::time::Duration;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Route {
-    Series(Option<Id>),
+    Series(Scope),
     Books {
-        library: Option<Id>,
+        scope: Scope,
         author: Option<String>,
     },
-    Authors(Option<Id>),
+    Authors(Scope),
     SeriesDetail(Id),
     BookDetail(Id),
-    Table(Option<Id>),
+    Table(Scope),
     Settings,
 }
 
 impl Route {
-    /// Library the route is scoped to, if any.
-    pub fn library(&self) -> Option<Id> {
+    /// Libraries the route is scoped to.
+    pub fn scope(&self) -> Scope {
         match self {
-            Route::Series(l)
-            | Route::Authors(l)
-            | Route::Table(l)
-            | Route::Books { library: l, .. } => *l,
-            _ => None,
+            Route::Series(s)
+            | Route::Authors(s)
+            | Route::Table(s)
+            | Route::Books { scope: s, .. } => *s,
+            _ => Scope::All,
         }
+    }
+
+    /// Series, books or authors listing.
+    pub fn is_browse(&self) -> bool {
+        matches!(
+            self,
+            Route::Series(_) | Route::Books { .. } | Route::Authors(_)
+        )
     }
 
     pub fn is_grid(&self) -> bool {
@@ -231,6 +239,8 @@ pub struct App {
     pub authors: Vec<(String, i64)>,
     /// Sidebar totals: (series, books, authors).
     pub totals: (i64, i64, i64),
+    /// Sidebar book counts per library type.
+    pub kind_counts: Vec<(LibraryKind, i64)>,
     pub series: Option<Series>,
     pub series_books: Vec<Card>,
     pub book: Option<Book>,
@@ -267,7 +277,7 @@ impl App {
             config,
             db,
             libraries: Vec::new(),
-            route: Route::Series(None),
+            route: Route::Series(Scope::All),
             history: Vec::new(),
             search: String::new(),
             search_generation: 0,
@@ -276,6 +286,7 @@ impl App {
             cards: Vec::new(),
             authors: Vec::new(),
             totals: (0, 0, 0),
+            kind_counts: Vec::new(),
             series: None,
             series_books: Vec::new(),
             book: None,
@@ -399,19 +410,23 @@ impl App {
         if let Ok(t) = db.totals() {
             self.totals = t;
         }
+        self.kind_counts = LibraryKind::ALL
+            .iter()
+            .filter_map(|k| Some((*k, db.book_count(Scope::Kind(*k)).ok()?)))
+            .collect();
         let search = Some(self.search.trim().to_owned()).filter(|s| !s.is_empty());
         let result: calibrs_core::Result<()> = (|| {
             match &self.route {
-                Route::Series(library) => {
-                    let series = db.series_list(*library, search.as_deref(), self.sort)?;
+                Route::Series(scope) => {
+                    let series = db.series_list(*scope, search.as_deref(), self.sort)?;
                     self.cards = series
                         .into_iter()
                         .map(|s| series_card(s, propose))
                         .collect();
                 }
-                Route::Books { library, author } => {
+                Route::Books { scope, author } => {
                     let q = BookQuery {
-                        library_id: *library,
+                        scope: *scope,
                         author: author.clone(),
                         search,
                         sort: self.sort,
@@ -423,7 +438,7 @@ impl App {
                         .map(|b| book_card(b, propose))
                         .collect();
                 }
-                Route::Authors(library) => self.authors = db.authors(*library)?,
+                Route::Authors(scope) => self.authors = db.authors(*scope)?,
                 Route::SeriesDetail(id) => {
                     self.series = Some(db.series(*id)?);
                     let q = BookQuery {
@@ -437,9 +452,9 @@ impl App {
                         .collect();
                 }
                 Route::BookDetail(id) => self.book = Some(db.book(*id)?),
-                Route::Table(library) => {
+                Route::Table(scope) => {
                     let q = BookQuery {
-                        library_id: *library,
+                        scope: *scope,
                         search,
                         sort: self.sort,
                         ..Default::default()
@@ -452,7 +467,7 @@ impl App {
         })();
         if let Err(calibrs_core::Error::NotFound) = result {
             // The item disappeared (rescan, edit): go back to a safe place.
-            self.route = Route::Series(None);
+            self.route = Route::Series(Scope::All);
             self.reload();
         } else {
             self.report(result);
@@ -554,11 +569,11 @@ impl App {
                 self.search_generation += 1;
                 let generation = self.search_generation;
                 if !self.route.is_grid() && !matches!(self.route, Route::Table(_)) {
-                    let library = self.route.library();
+                    let scope = self.route.scope();
                     self.history.push(std::mem::replace(
                         &mut self.route,
                         Route::Books {
-                            library,
+                            scope,
                             author: None,
                         },
                     ));
@@ -866,10 +881,10 @@ impl App {
                             self.status = Some(format!("Scanning {name}…"));
                             let scan = self.start_scan(id);
                             let route = if form.kind.folder_is_series() {
-                                Route::Series(Some(id))
+                                Route::Series(Scope::Library(id))
                             } else {
                                 Route::Books {
-                                    library: Some(id),
+                                    scope: Scope::Library(id),
                                     author: None,
                                 }
                             };
@@ -885,7 +900,7 @@ impl App {
                     let r = db.remove_library(id);
                     self.report(r);
                     self.reload_libraries();
-                    self.history.retain(|r| r.library() != Some(id));
+                    self.history.retain(|r| r.scope() != Scope::Library(id));
                     self.reload();
                 }
             }
@@ -1291,14 +1306,14 @@ mod tests {
     fn route_scope() {
         assert_eq!(
             Route::Books {
-                library: Some(3),
+                scope: Scope::Library(3),
                 author: None
             }
-            .library(),
-            Some(3)
+            .scope(),
+            Scope::Library(3)
         );
-        assert_eq!(Route::BookDetail(1).library(), None);
-        assert!(Route::Series(None).is_grid());
+        assert_eq!(Route::BookDetail(1).scope(), Scope::All);
+        assert!(Route::Series(Scope::All).is_grid());
         assert!(!Route::Settings.is_grid());
     }
 }

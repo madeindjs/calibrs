@@ -121,7 +121,7 @@ fn empty_state(app: &App) -> Element<'_, Message> {
 }
 
 fn authors(app: &App) -> Element<'_, Message> {
-    let library = app.route.library();
+    let scope = app.route.scope();
     let items = app.authors.iter().map(|(name, count)| {
         button(
             row![
@@ -131,7 +131,7 @@ fn authors(app: &App) -> Element<'_, Message> {
             .align_y(Alignment::Center),
         )
         .on_press(Message::Navigate(Route::Books {
-            library,
+            scope,
             author: Some(name.clone()),
         }))
         .padding([10, 14])

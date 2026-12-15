@@ -25,7 +25,7 @@ pub struct NewBook {
 /// Filters for listing books.
 #[derive(Debug, Clone, Default)]
 pub struct BookQuery {
-    pub library_id: Option<Id>,
+    pub scope: Scope,
     pub series_id: Option<Id>,
     pub author: Option<String>,
     pub search: Option<String>,
@@ -392,9 +392,9 @@ impl Db {
             "SELECT {BOOK_COLUMNS} FROM books b LEFT JOIN series s ON s.id = b.series_id WHERE 1"
         );
         let mut args: Vec<Value> = Vec::new();
-        if let Some(id) = q.library_id {
-            sql.push_str(" AND b.library_id = ?");
-            args.push(id.into());
+        if let Some((cond, v)) = q.scope.condition("b.library_id") {
+            sql.push_str(&format!(" AND {cond}"));
+            args.push(v);
         }
         if let Some(id) = q.series_id {
             sql.push_str(" AND b.series_id = ?");
@@ -453,15 +453,15 @@ impl Db {
 
     pub fn series_list(
         &self,
-        library_id: Option<Id>,
+        scope: Scope,
         search: Option<&str>,
         sort: SortBy,
     ) -> Result<Vec<Series>> {
         let mut sql = format!("{} WHERE 1", Self::series_sql());
         let mut args: Vec<Value> = Vec::new();
-        if let Some(id) = library_id {
-            sql.push_str(" AND s.library_id = ?");
-            args.push(id.into());
+        if let Some((cond, v)) = scope.condition("s.library_id") {
+            sql.push_str(&format!(" AND {cond}"));
+            args.push(v);
         }
         if let Some(fts) = search.and_then(fts_query) {
             sql.push_str(
@@ -482,16 +482,34 @@ impl Db {
     }
 
     /// Authors with their book count.
-    pub fn authors(&self, library_id: Option<Id>) -> Result<Vec<(String, i64)>> {
-        let mut st = self.conn.prepare(
+    pub fn authors(&self, scope: Scope) -> Result<Vec<(String, i64)>> {
+        let mut sql = String::from(
             "SELECT a.name, count(*) FROM authors a
              JOIN book_authors ba ON ba.author_id = a.id
-             JOIN books b ON b.id = ba.book_id
-             WHERE ?1 IS NULL OR b.library_id = ?1
-             GROUP BY a.id ORDER BY a.sort_name COLLATE natsort",
-        )?;
-        let rows = st.query_map([library_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+             JOIN books b ON b.id = ba.book_id WHERE 1",
+        );
+        let mut args: Vec<Value> = Vec::new();
+        if let Some((cond, v)) = scope.condition("b.library_id") {
+            sql.push_str(&format!(" AND {cond}"));
+            args.push(v);
+        }
+        sql.push_str(" GROUP BY a.id ORDER BY a.sort_name COLLATE natsort");
+        let mut st = self.conn.prepare(&sql)?;
+        let rows = st.query_map(params_from_iter(args), |r| Ok((r.get(0)?, r.get(1)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Number of books in a scope.
+    pub fn book_count(&self, scope: Scope) -> Result<i64> {
+        let mut sql = String::from("SELECT count(*) FROM books b WHERE 1");
+        let mut args: Vec<Value> = Vec::new();
+        if let Some((cond, v)) = scope.condition("b.library_id") {
+            sql.push_str(&format!(" AND {cond}"));
+            args.push(v);
+        }
+        Ok(self
+            .conn
+            .query_row(&sql, params_from_iter(args), |r| r.get(0))?)
     }
 
     /// Totals across all libraries: (series, books, authors).
@@ -728,7 +746,9 @@ mod tests {
         db.upsert_book(&new_book(lib, "/lib/x.cbz", "Standalone", None, None))
             .unwrap();
 
-        let series = db.series_list(Some(lib), None, SortBy::Title).unwrap();
+        let series = db
+            .series_list(Scope::Library(lib), None, SortBy::Title)
+            .unwrap();
         assert_eq!(series.len(), 1);
         assert_eq!(series[0].name, "One Piece");
         assert_eq!(series[0].book_count, 2);
@@ -832,7 +852,9 @@ mod tests {
         assert!(search("zzz").is_empty());
         assert_eq!(search("\"*(").len(), 2, "garbage input means no filter");
 
-        let series = db.series_list(None, Some("oda"), SortBy::Title).unwrap();
+        let series = db
+            .series_list(Scope::All, Some("oda"), SortBy::Title)
+            .unwrap();
         assert_eq!(series.len(), 1);
         assert_eq!(series[0].name, "One Piece");
     }
@@ -845,11 +867,11 @@ mod tests {
         db.delete_book_by_path(Path::new("/lib/1.cbz")).unwrap();
         db.prune().unwrap();
         assert!(
-            db.series_list(None, None, SortBy::Title)
+            db.series_list(Scope::All, None, SortBy::Title)
                 .unwrap()
                 .is_empty()
         );
-        assert!(db.authors(None).unwrap().is_empty());
+        assert!(db.authors(Scope::All).unwrap().is_empty());
         assert!(
             db.books(&BookQuery {
                 search: Some("A".into()),
@@ -869,7 +891,7 @@ mod tests {
         db.upsert_book(&new_book(lib, "/lib/2.cbz", "B", Some("S"), Some(2.0)))
             .unwrap();
         db.set_read_status(a, ReadStatus::Read).unwrap();
-        let s = &db.series_list(None, None, SortBy::Title).unwrap()[0];
+        let s = &db.series_list(Scope::All, None, SortBy::Title).unwrap()[0];
         assert_eq!((s.read_count, s.book_count), (1, 2));
         db.set_series_read_status(s.id, ReadStatus::Read).unwrap();
         assert_eq!(db.series(s.id).unwrap().read_count, 2);
@@ -883,7 +905,7 @@ mod tests {
         db.upsert_book(&new_book(lib, "/lib/2.epub", "B", None, None))
             .unwrap();
         assert_eq!(
-            db.authors(Some(lib)).unwrap(),
+            db.authors(Scope::Library(lib)).unwrap(),
             [("Eiichiro Oda".to_string(), 2)]
         );
         let by_author = db

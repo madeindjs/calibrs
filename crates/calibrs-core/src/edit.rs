@@ -54,7 +54,7 @@ pub fn save_book(db: &Db, id: Id, edit: &BookEdit) -> Result<()> {
 /// or fails on its own.
 pub fn organize_library(db: &Db, library_id: Id) -> Result<Vec<(Id, Result<bool>)>> {
     let books = db.books(&BookQuery {
-        library_id: Some(library_id),
+        scope: crate::model::Scope::Library(library_id),
         ..Default::default()
     })?;
     Ok(books

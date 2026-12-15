@@ -72,8 +72,12 @@ fn first_scan_groups_series_with_covers() {
     ));
 
     let series =
-        f.db.series_list(Some(f.lib.id), None, SortBy::Title)
-            .unwrap();
+        f.db.series_list(
+            calibrs_core::model::Scope::Library(f.lib.id),
+            None,
+            SortBy::Title,
+        )
+        .unwrap();
     let names: Vec<_> = series.iter().map(|s| s.name.as_str()).collect();
     assert_eq!(names, ["Berserk", "One Piece"]);
     let op = &series[1];
@@ -130,7 +134,7 @@ fn rescan_is_incremental_and_keeps_user_edits() {
     assert_eq!((s.added, s.updated, s.removed), (1, 1, 3));
     assert_eq!(f.db.book(v1.id).unwrap().title, "Romance Dawn");
     let names: Vec<_> =
-        f.db.series_list(None, None, SortBy::Title)
+        f.db.series_list(calibrs_core::model::Scope::All, None, SortBy::Title)
             .unwrap()
             .into_iter()
             .map(|s| s.name)

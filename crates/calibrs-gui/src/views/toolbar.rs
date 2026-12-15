@@ -1,6 +1,6 @@
 use crate::app::{App, Message, Route};
 use crate::theme;
-use calibrs_core::model::SortBy;
+use calibrs_core::model::{Scope, SortBy};
 use iced::widget::{Space, button, container, pick_list, row, slider, text, text_input};
 use iced::{Alignment, Element, Length};
 
@@ -33,15 +33,16 @@ pub fn view(app: &App) -> Element<'_, Message> {
         );
     }
 
-    let library = app.route.library();
+    let scope = app.route.scope();
     let heading = match &app.route {
         Route::Books {
             author: Some(a), ..
         } => a.clone(),
-        _ => library
-            .and_then(|id| app.library_name(id))
-            .unwrap_or("All libraries")
-            .to_owned(),
+        _ => match scope {
+            Scope::All => "All libraries".to_owned(),
+            Scope::Kind(k) => k.label().to_owned(),
+            Scope::Library(id) => app.library_name(id).unwrap_or("Library").to_owned(),
+        },
     };
     let table = matches!(app.route, Route::Table(_));
     if table {
@@ -51,20 +52,20 @@ pub fn view(app: &App) -> Element<'_, Message> {
         bar = bar.push(Space::new().width(12));
         bar = bar.push(tab(
             "Series",
-            Route::Series(library),
+            Route::Series(scope),
             matches!(app.route, Route::Series(_)),
         ));
         bar = bar.push(tab(
             "Books",
             Route::Books {
-                library,
+                scope,
                 author: None,
             },
             matches!(app.route, Route::Books { author: None, .. }),
         ));
         bar = bar.push(tab(
             "Authors",
-            Route::Authors(library),
+            Route::Authors(scope),
             matches!(app.route, Route::Authors(_)),
         ));
     }

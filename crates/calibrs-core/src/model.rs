@@ -47,6 +47,30 @@ impl LibraryKind {
     }
 }
 
+/// Which libraries a listing covers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Scope {
+    #[default]
+    All,
+    /// Every library of one type (books, comics or manga).
+    Kind(LibraryKind),
+    Library(Id),
+}
+
+impl Scope {
+    /// SQL condition on a `library_id` column, with its bound value.
+    pub fn condition(self, column: &str) -> Option<(String, rusqlite::types::Value)> {
+        match self {
+            Scope::All => None,
+            Scope::Library(id) => Some((format!("{column} = ?"), id.into())),
+            Scope::Kind(k) => Some((
+                format!("{column} IN (SELECT id FROM libraries WHERE kind = ?)"),
+                k.as_str().to_owned().into(),
+            )),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Format {
     Epub,

@@ -1,14 +1,18 @@
-//! Built-in EPUB reader: foliate-js running in the system webview (`iced_wry`).
-//!
-//! The page and its scripts are embedded in the binary and served, with the book
-//! itself, from a `calibrs://` custom protocol: nothing is extracted to disk.
+//! Built-in reader. EPUBs: foliate-js running in the system webview (`iced_wry`);
+//! the page and its scripts are embedded in the binary and served, with the book
+//! itself, from a `calibrs://` custom protocol, so nothing is extracted to disk.
+//! Comics and PDFs: their pages, decoded in the background and drawn by iced.
 
 use calibrs_core::model::{Book, Id};
+use calibrs_core::pages::PageSource;
+use iced::widget::image;
 use iced_wry::{WebViewConfig, WebViewController};
 use include_dir::{Dir, include_dir};
 use serde::Deserialize;
 use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 use wry::http::{Request, Response, StatusCode, header};
 use wry::{NewWindowResponse, WebViewBuilder};
 
@@ -61,20 +65,108 @@ impl ReaderEvent {
 /// The book open in the built-in reader.
 pub struct ReaderState {
     pub book_id: Id,
-    pub controller: WebViewController,
-    /// Share of the book read so far, once the page reported it.
+    pub view: ReaderView,
+    /// Share of the book read so far, once known.
     pub fraction: Option<f64>,
-    /// Title of the current chapter, from the table of contents.
-    pub chapter: Option<String>,
+    /// Where the reader is: the chapter title (EPUB) or "Page 3 / 120".
+    pub label: Option<String>,
     /// Where the progress slider is being dragged.
     pub seeking: Option<f64>,
     pub error: Option<String>,
 }
 
+pub enum ReaderView {
+    /// EPUB: foliate-js in a webview.
+    Web(WebViewController),
+    /// Comics and PDFs: one page image at a time, drawn by iced.
+    Pages(PageViewer),
+}
+
+/// Pages kept decoded on each side of the current one.
+const KEEP: usize = 2;
+
+/// State of the comic / PDF viewer.
+#[derive(Default)]
+pub struct PageViewer {
+    /// The book's pages, listed in the background when it opens.
+    pub source: Option<Arc<PageSource>>,
+    pub count: usize,
+    pub current: usize,
+    /// Manga: the next page is on the left.
+    pub rtl: bool,
+    pub pages: HashMap<usize, image::Handle>,
+    loading: HashSet<usize>,
+}
+
+impl PageViewer {
+    /// Show the opened book at `page` (clamped to its pages).
+    pub fn opened(&mut self, source: Arc<PageSource>, page: usize) {
+        self.count = source.len();
+        self.current = page.min(self.count.saturating_sub(1));
+        self.source = Some(source);
+    }
+
+    /// Pages to decode now: the current one first, then its neighbours. They are
+    /// marked as loading.
+    pub fn wanted(&mut self) -> Vec<usize> {
+        if self.source.is_none() {
+            return Vec::new();
+        }
+        let c = self.current;
+        let around = [
+            Some(c),
+            c.checked_add(1),
+            c.checked_sub(1),
+            c.checked_add(2),
+        ];
+        let wanted: Vec<usize> = around
+            .into_iter()
+            .flatten()
+            .filter(|i| *i < self.count)
+            .filter(|i| !self.pages.contains_key(i) && !self.loading.contains(i))
+            .collect();
+        self.loading.extend(&wanted);
+        wanted
+    }
+
+    pub fn loaded(&mut self, index: usize, page: Option<image::Handle>) {
+        self.loading.remove(&index);
+        if let Some(page) = page
+            && index.abs_diff(self.current) <= KEEP
+        {
+            self.pages.insert(index, page);
+        }
+    }
+
+    /// Go to `page`; whether it changed. Far pages are dropped from memory.
+    pub fn go_to(&mut self, page: usize) -> bool {
+        let page = page.min(self.count.saturating_sub(1));
+        if page == self.current || self.count == 0 {
+            return false;
+        }
+        self.current = page;
+        self.pages.retain(|i, _| i.abs_diff(page) <= KEEP);
+        true
+    }
+
+    /// Share of the book read once the current page is.
+    pub fn fraction(&self) -> f64 {
+        if self.count == 0 {
+            0.0
+        } else {
+            (self.current + 1) as f64 / self.count as f64
+        }
+    }
+
+    pub fn label(&self) -> String {
+        format!("Page {} / {}", self.current + 1, self.count)
+    }
+}
+
 impl ReaderState {
-    /// Prepare a webview for `book`, resuming at `last` (an EPUB CFI). It is created
+    /// Prepare a webview for an EPUB, resuming at `last` (an EPUB CFI). It is created
     /// in the window by `controller.create_task`.
-    pub fn new(book: &Book, last: Option<String>) -> Self {
+    pub fn web(book: &Book, last: Option<String>) -> Self {
         let path = book.path.clone();
         let init = format!(
             "window.CALIBRS = {};",
@@ -97,29 +189,51 @@ impl ReaderState {
                     })
                     .with_new_window_req_handler(|_, _| NewWindowResponse::Deny);
             });
+        Self::with_view(book.id, ReaderView::Web(WebViewController::new(config)))
+    }
+
+    /// A page viewer for a comic or PDF; its pages are listed by `PageSource::open`.
+    pub fn pages(book: &Book, rtl: bool) -> Self {
+        Self::with_view(
+            book.id,
+            ReaderView::Pages(PageViewer {
+                rtl,
+                ..Default::default()
+            }),
+        )
+    }
+
+    fn with_view(book_id: Id, view: ReaderView) -> Self {
         ReaderState {
-            book_id: book.id,
-            controller: WebViewController::new(config),
+            book_id,
+            view,
             fraction: None,
-            chapter: None,
+            label: None,
             seeking: None,
             error: None,
         }
     }
 
-    pub fn next(&self) {
-        self.controller.evaluate_script("calibrs.next()");
+    pub fn controller(&self) -> Option<&WebViewController> {
+        match &self.view {
+            ReaderView::Web(c) => Some(c),
+            ReaderView::Pages(_) => None,
+        }
     }
+}
 
-    pub fn prev(&self) {
-        self.controller.evaluate_script("calibrs.prev()");
-    }
+/// Turn the page of the webview: `right` follows the screen, foliate handles RTL books.
+pub fn web_turn(controller: &WebViewController, right: bool) {
+    controller.evaluate_script(if right {
+        "calibrs.next()"
+    } else {
+        "calibrs.prev()"
+    });
+}
 
-    pub fn go_to_fraction(&self, fraction: f64) {
-        let f = fraction.clamp(0.0, 1.0);
-        self.controller
-            .evaluate_script(&format!("calibrs.goToFraction({f})"));
-    }
+pub fn web_go_to_fraction(controller: &WebViewController, fraction: f64) {
+    let f = fraction.clamp(0.0, 1.0);
+    controller.evaluate_script(&format!("calibrs.goToFraction({f})"));
 }
 
 /// Answer a request of the page: the embedded assets, or the book itself.
@@ -229,6 +343,37 @@ mod tests {
             })
         );
         assert_eq!(ReaderEvent::parse("ping"), None);
+    }
+
+    #[test]
+    fn page_viewer_loads_around_the_current_page_and_forgets_far_ones() {
+        let mut v = PageViewer {
+            count: 10,
+            ..Default::default()
+        };
+        assert!(v.wanted().is_empty(), "nothing before the book is listed");
+        // Pretend the book is open: an empty zip is enough for the bookkeeping.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("x.cbz");
+        let mut empty_zip = b"PK\x05\x06".to_vec();
+        empty_zip.resize(22, 0);
+        std::fs::write(&path, empty_zip).unwrap();
+        v.source = Some(Arc::new(PageSource::open(&path).unwrap()));
+        v.current = 0;
+        assert_eq!(v.wanted(), [0, 1, 2]);
+        assert!(v.wanted().is_empty(), "already loading");
+        let handle = || Some(image::Handle::from_rgba(1, 1, vec![0; 4]));
+        for i in 0..3 {
+            v.loaded(i, handle());
+        }
+        assert!(v.go_to(5));
+        assert!(v.pages.is_empty(), "pages 0-2 are too far from 5");
+        assert_eq!(v.wanted(), [5, 6, 4, 7]);
+        assert!(!v.go_to(5));
+        assert!(v.go_to(42));
+        assert_eq!(v.current, 9, "clamped to the last page");
+        assert_eq!(v.fraction(), 1.0);
+        assert_eq!(v.label(), "Page 10 / 10");
     }
 
     #[test]

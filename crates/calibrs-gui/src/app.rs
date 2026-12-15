@@ -1,12 +1,13 @@
 //! Application state, messages and update logic (Elm architecture).
 
-use crate::reader::{ReaderEvent, ReaderState};
+use crate::reader::{ReaderEvent, ReaderState, ReaderView};
 use crate::table::TableState;
 use crate::views::{self, backdrop::Page, grid::Card};
 use calibrs_core::config::{Config, Paths};
 use calibrs_core::db::BookQuery;
 use calibrs_core::device::{self, ComicProfile, Device, DeviceBook, KoboModel};
 use calibrs_core::model::*;
+use calibrs_core::pages::{PagePreview, PageSource};
 use calibrs_core::scan::{self, ScanEvent, ScanSummary};
 use calibrs_core::{Db, edit, launcher};
 use iced::futures::SinkExt;
@@ -15,6 +16,7 @@ use iced::widget::scrollable::Viewport;
 use iced::{Subscription, Task, keyboard, window};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -112,7 +114,10 @@ pub enum Message {
     ReaderSeek(f32),
     ReaderSeekReleased,
     ReaderKey(keyboard::Event),
-    EpubReaderChanged(EpubReader),
+    /// The pages of a comic or PDF were listed; show the given page.
+    PagesOpened(Id, usize, Result<Arc<PageSource>, String>),
+    PageLoaded(Id, usize, Result<PagePreview, String>),
+    ReaderKindChanged(Format, ReaderKind),
     OpenDeviceBook(PathBuf),
     RevealDeviceBook(PathBuf),
     RemoveDeviceBook(PathBuf),
@@ -536,6 +541,10 @@ impl App {
             _ => None,
         }
         .unwrap_or_else(|| "calibrs".into())
+    }
+
+    pub fn library_kind(&self, id: Id) -> Option<LibraryKind> {
+        self.libraries.iter().find(|l| l.id == id).map(|l| l.kind)
     }
 
     pub fn library_name(&self, id: Id) -> Option<&str> {
@@ -1002,6 +1011,87 @@ impl App {
         }
     }
 
+    /// Remember where the reader is in book `id`, and mark it as read at its end.
+    fn save_reading(&mut self, id: Id, location: &str, fraction: f64) {
+        let Ok(db) = &self.db else { return };
+        let mut r = db.set_reading_position(id, location, fraction);
+        if fraction >= FINISHED
+            && let Some(book) = self.book.as_mut().filter(|b| b.id == id)
+            && book.read_status != ReadStatus::Read
+        {
+            r = r.and_then(|()| db.set_read_status(id, ReadStatus::Read));
+            book.read_status = ReadStatus::Read;
+        }
+        self.report(r);
+    }
+
+    /// Turn the page towards the right or the left of the screen.
+    fn reader_turn(&mut self, right: bool) -> Task<Message> {
+        let Some(reader) = &mut self.reader else {
+            return Task::none();
+        };
+        match &mut reader.view {
+            ReaderView::Web(controller) => crate::reader::web_turn(controller, right),
+            ReaderView::Pages(viewer) => {
+                let forward = right != viewer.rtl;
+                let page = if forward {
+                    viewer.current + 1
+                } else {
+                    viewer.current.saturating_sub(1)
+                };
+                if viewer.go_to(page) {
+                    return self.pages_moved();
+                }
+            }
+        }
+        Task::none()
+    }
+
+    fn reader_seek(&mut self, fraction: f64) -> Task<Message> {
+        let Some(reader) = &mut self.reader else {
+            return Task::none();
+        };
+        reader.fraction = Some(fraction);
+        match &mut reader.view {
+            ReaderView::Web(controller) => crate::reader::web_go_to_fraction(controller, fraction),
+            ReaderView::Pages(viewer) => {
+                let last = viewer.count.saturating_sub(1);
+                let page = (fraction * last as f64).round() as usize;
+                if viewer.go_to(page) {
+                    return self.pages_moved();
+                }
+                reader.fraction = Some(viewer.fraction());
+            }
+        }
+        Task::none()
+    }
+
+    /// The page viewer shows another page: save it and decode the pages around.
+    fn pages_moved(&mut self) -> Task<Message> {
+        let Some(reader) = &mut self.reader else {
+            return Task::none();
+        };
+        let ReaderView::Pages(viewer) = &mut reader.view else {
+            return Task::none();
+        };
+        let id = reader.book_id;
+        let (current, fraction) = (viewer.current, viewer.fraction());
+        reader.fraction = Some(fraction);
+        reader.label = Some(viewer.label());
+        reader.error = None;
+        let source = viewer.source.clone();
+        let wanted = viewer.wanted();
+        self.save_reading(id, &current.to_string(), fraction);
+        let Some(source) = source else {
+            return Task::none();
+        };
+        Task::batch(
+            wanted
+                .into_iter()
+                .map(|i| load_page(id, Arc::clone(&source), i)),
+        )
+    }
+
     /// React to a message of the reader page.
     fn reader_event(&mut self, event: ReaderEvent) -> Task<Message> {
         let Some(reader) = &mut self.reader else {
@@ -1016,19 +1106,10 @@ impl App {
                 chapter,
             } => {
                 reader.fraction = Some(fraction);
-                reader.chapter = chapter;
-                let Ok(db) = &self.db else {
-                    return Task::none();
-                };
-                let mut r = cfi.map_or(Ok(()), |cfi| db.set_reading_position(id, &cfi, fraction));
-                if fraction >= FINISHED
-                    && let Some(book) = self.book.as_mut().filter(|b| b.id == id)
-                    && book.read_status != ReadStatus::Read
-                {
-                    r = r.and_then(|()| db.set_read_status(id, ReadStatus::Read));
-                    book.read_status = ReadStatus::Read;
+                reader.label = chapter;
+                if let Some(cfi) = cfi {
+                    self.save_reading(id, &cfi, fraction);
                 }
-                self.report(r);
             }
             ReaderEvent::Close => return self.navigate(Route::BookDetail(id)),
             ReaderEvent::Link { href } => {
@@ -1058,8 +1139,8 @@ impl App {
             Message::MenuToggle(open) => {
                 self.menu_open = open;
                 // The dropdown cannot be drawn over the native webview.
-                if let Some(reader) = &self.reader {
-                    reader.controller.set_visible(!open);
+                if let Some(controller) = self.reader.as_ref().and_then(ReaderState::controller) {
+                    controller.set_visible(!open);
                 }
             }
             Message::Scrolled(viewport) => self.scroll_y = viewport.absolute_offset().y,
@@ -1096,14 +1177,21 @@ impl App {
                 let Ok(db) = &self.db else {
                     return Task::none();
                 };
-                let builtin = self.config.epub_reader == EpubReader::Builtin;
                 let r = db.book(id).and_then(|b| {
-                    let reader = if b.format == Format::Epub && builtin {
+                    let reader = if self.config.reader_kind(b.format) == ReaderKind::Builtin {
                         if !b.path.exists() {
                             return Err(calibrs_core::Error::NotFound);
                         }
-                        let last = db.reading_position(id)?.map(|(cfi, _)| cfi);
-                        Some(ReaderState::new(&b, last))
+                        let last = db.reading_position(id)?.map(|(location, _)| location);
+                        Some(match b.format {
+                            Format::Epub => (ReaderState::web(&b, last), None),
+                            _ => {
+                                let rtl =
+                                    self.library_kind(b.library_id) == Some(LibraryKind::Manga);
+                                let page = last.and_then(|l| l.parse().ok()).unwrap_or(0);
+                                (ReaderState::pages(&b, rtl), Some((b.path.clone(), page)))
+                            }
+                        })
                     } else {
                         launcher::open_book(&b.path, &self.config)?;
                         None
@@ -1114,28 +1202,35 @@ impl App {
                     Ok(reader)
                 });
                 match self.report(r) {
-                    Some(Some(reader)) => {
+                    Some(Some((reader, pages))) => {
                         let navigate = self.navigate(Route::Reader(id));
                         self.reader = Some(reader);
-                        return Task::batch([
-                            navigate,
-                            window::oldest().map(Message::ReaderWindow),
-                        ]);
+                        let open = match pages {
+                            // Listing a big archive or parsing a PDF takes a moment.
+                            Some((path, page)) => open_pages(id, path, page),
+                            None => window::oldest().map(Message::ReaderWindow),
+                        };
+                        return Task::batch([navigate, open]);
                     }
                     _ => self.reload(),
                 }
             }
             Message::ReaderWindow(window) => {
-                if let (Some(window), Some(reader)) = (window, &mut self.reader) {
-                    return reader
-                        .controller
-                        .create_task(window, Message::ReaderCreated);
+                if let Some(window) = window
+                    && let Some(ReaderState {
+                        view: ReaderView::Web(controller),
+                        ..
+                    }) = &mut self.reader
+                {
+                    return controller.create_task(window, Message::ReaderCreated);
                 }
             }
             Message::ReaderCreated(result) => {
-                if let Some(reader) = &mut self.reader {
+                if let Some(reader) = &mut self.reader
+                    && let ReaderView::Web(controller) = &mut reader.view
+                {
                     match result {
-                        Ok(()) => reader.controller.take_staged(),
+                        Ok(()) => controller.take_staged(),
                         Err(e) => reader.error = Some(format!("Cannot show the reader: {e}")),
                     }
                 }
@@ -1145,22 +1240,49 @@ impl App {
                     return self.reader_event(event);
                 }
             }
-            Message::ReaderTurn(right) => {
-                if let Some(reader) = &self.reader {
-                    if right { reader.next() } else { reader.prev() }
+            Message::PagesOpened(id, page, result) => {
+                if let Some(reader) = self.reader.as_mut().filter(|r| r.book_id == id)
+                    && let ReaderView::Pages(viewer) = &mut reader.view
+                {
+                    match result {
+                        Ok(source) if source.is_empty() => {
+                            reader.error = Some("This book has no pages".into())
+                        }
+                        Ok(source) => {
+                            viewer.opened(source, page);
+                            return self.pages_moved();
+                        }
+                        Err(e) => reader.error = Some(format!("Cannot open this book: {e}")),
+                    }
                 }
             }
+            Message::PageLoaded(id, index, result) => {
+                if let Some(reader) = self.reader.as_mut().filter(|r| r.book_id == id)
+                    && let ReaderView::Pages(viewer) = &mut reader.view
+                {
+                    let page = match result {
+                        Ok(p) => Some(iced::widget::image::Handle::from_rgba(
+                            p.width, p.height, p.rgba,
+                        )),
+                        Err(e) => {
+                            if index == viewer.current {
+                                reader.error = Some(format!("Cannot read page {}: {e}", index + 1));
+                            }
+                            None
+                        }
+                    };
+                    viewer.loaded(index, page);
+                }
+            }
+            Message::ReaderTurn(right) => return self.reader_turn(right),
             Message::ReaderSeek(fraction) => {
                 if let Some(reader) = &mut self.reader {
                     reader.seeking = Some(fraction.into());
                 }
             }
             Message::ReaderSeekReleased => {
-                if let Some(reader) = &mut self.reader
-                    && let Some(fraction) = reader.seeking.take()
-                {
-                    reader.fraction = Some(fraction);
-                    reader.go_to_fraction(fraction);
+                if let Some(fraction) = self.reader.as_mut().and_then(|r| r.seeking.take()) {
+                    return self.reader_seek(fraction);
                 }
             }
             Message::ReaderKey(event) => {
@@ -1169,9 +1291,15 @@ impl App {
                     && !(modifiers.command() || modifiers.alt() || modifiers.control())
                 {
                     use keyboard::key::Named;
+                    // Page up / down and space go forward or back whatever the direction.
+                    let rtl = matches!(&reader.view, ReaderView::Pages(v) if v.rtl);
                     match key {
-                        keyboard::Key::Named(Named::ArrowLeft | Named::PageUp) => reader.prev(),
-                        keyboard::Key::Named(Named::ArrowRight | Named::PageDown) => reader.next(),
+                        keyboard::Key::Named(Named::ArrowLeft) => return self.reader_turn(false),
+                        keyboard::Key::Named(Named::ArrowRight) => return self.reader_turn(true),
+                        keyboard::Key::Named(Named::PageUp) => return self.reader_turn(rtl),
+                        keyboard::Key::Named(Named::PageDown | Named::Space) => {
+                            return self.reader_turn(!rtl);
+                        }
                         keyboard::Key::Named(Named::Escape) => {
                             let id = reader.book_id;
                             return self.navigate(Route::BookDetail(id));
@@ -1180,8 +1308,8 @@ impl App {
                     }
                 }
             }
-            Message::EpubReaderChanged(reader) => {
-                self.config.epub_reader = reader;
+            Message::ReaderKindChanged(format, kind) => {
+                self.config.set_reader_kind(format, kind);
                 self.save_config();
             }
             Message::OpenDeviceBook(path) => {
@@ -1753,7 +1881,9 @@ impl App {
         }
         if let Some(reader) = &self.reader {
             // Must stay in the set while the reader lives: its receiver can be taken once.
-            subscriptions.push(reader.controller.ipc_subscription().map(Message::ReaderIpc));
+            if let Some(controller) = reader.controller() {
+                subscriptions.push(controller.ipc_subscription().map(Message::ReaderIpc));
+            }
             // Keys pressed while the focus is outside the webview.
             subscriptions.push(keyboard::listen().map(Message::ReaderKey));
         }
@@ -1767,6 +1897,35 @@ impl App {
         }
         Subscription::batch(subscriptions)
     }
+}
+
+/// Height pages of comics and PDFs are decoded at, at most (enough for a large screen).
+const PAGE_HEIGHT: u32 = 2400;
+
+/// List the pages of a comic or PDF in the background, then show `page`.
+fn open_pages(id: Id, path: PathBuf, page: usize) -> Task<Message> {
+    Task::perform(
+        async move {
+            tokio::task::spawn_blocking(move || PageSource::open(&path).map(Arc::new))
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|r| r.map_err(|e| e.to_string()))
+        },
+        move |r| Message::PagesOpened(id, page, r),
+    )
+}
+
+/// Decode one page of a comic or PDF in the background.
+fn load_page(id: Id, source: Arc<PageSource>, index: usize) -> Task<Message> {
+    Task::perform(
+        async move {
+            tokio::task::spawn_blocking(move || source.page(index, PAGE_HEIGHT))
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|r| r.map_err(|e| e.to_string()))
+        },
+        move |r| Message::PageLoaded(id, index, r),
+    )
 }
 
 /// Share of a book from which the built-in reader marks it as read.

@@ -1,4 +1,4 @@
-//! Open books in external applications (see `Config::epub_reader` for the built-in one).
+//! Open books in external applications (see `Config::reader_kind` for the built-in reader).
 
 use crate::config::Config;
 use crate::model::Format;

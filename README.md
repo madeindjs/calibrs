@@ -37,9 +37,9 @@ opposite stance:
   Kaleido screens, packaged as a fixed-layout EPUB, then converted the same way
   (right-to-left for manga libraries).
 
-Out of scope: calibrs is about **library management first**. EPUBs can be read in
-a built-in reader; other formats open in the system default application, or in a
-command you configure per format. There is no built-in editor.
+Out of scope: calibrs is about **library management first**. Books can be read in
+a simple built-in reader, or open in the system default application or a command
+you configure per format. There is no built-in editor.
 
 ## Features
 
@@ -54,11 +54,13 @@ command you configure per format. There is no built-in editor.
   (atomic rewrite, everything else in the archive is left untouched).
 - **File organization** per library with a path format.
 - **Automatic rescans** when files change (can be turned off).
-- **Built-in EPUB reader**: [foliate-js](https://github.com/johnfactotum/foliate-js)
-  in the system webview (WebKit on macOS and Linux, WebView2 on Windows). It
-  resumes where you stopped and marks the book as read at the end. Turn pages with
-  the arrow keys or the bottom bar; Esc goes back. *Settings → Readers* switches
-  EPUBs back to an external application.
+- **Built-in reader**: EPUBs are shown by
+  [foliate-js](https://github.com/johnfactotum/foliate-js) in the system webview
+  (WebKit on macOS and Linux, WebView2 on Windows); CBZ, CBR and PDF one page at a
+  time, right to left in manga libraries. It resumes where you stopped and marks
+  the book as read at the end. Turn pages with the arrow keys, Space, a click on
+  either half of a comic page or the bottom bar; Esc goes back. *Settings → Readers*
+  sends a format to an external application instead.
 
 ## Usage
 
@@ -96,7 +98,10 @@ Set `CALIBRS_HOME` to keep everything in a single folder.
 card_width = 170.0
 watch = true
 page_background = "scrolling" # or "still", "off"
-epub_reader = "builtin"       # or "external" to use [readers] / the system default
+
+# Formats opened with [readers] / the system default instead of the built-in reader.
+[reader_kinds]
+pdf = "external"
 
 [readers]
 cbz = "mcomix {}"

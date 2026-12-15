@@ -594,13 +594,15 @@ impl Db {
         Ok(())
     }
 
-    /// Remember where the built-in reader is in a book (EPUB CFI, share read).
-    pub fn set_reading_position(&self, book_id: Id, cfi: &str, fraction: f64) -> Result<()> {
+    /// Remember where the built-in reader is in a book: `location` is an EPUB CFI,
+    /// or a page index for comics and PDFs; `fraction` is the share read.
+    pub fn set_reading_position(&self, book_id: Id, location: &str, fraction: f64) -> Result<()> {
         self.conn.execute(
-            "INSERT INTO reading_positions (book_id, cfi, fraction) VALUES (?1, ?2, ?3)
+            "INSERT INTO reading_positions (book_id, location, fraction) VALUES (?1, ?2, ?3)
              ON CONFLICT (book_id) DO UPDATE SET
-                cfi = excluded.cfi, fraction = excluded.fraction, updated_at = unixepoch()",
-            params![book_id, cfi, fraction.clamp(0.0, 1.0)],
+                location = excluded.location, fraction = excluded.fraction,
+                updated_at = unixepoch()",
+            params![book_id, location, fraction.clamp(0.0, 1.0)],
         )?;
         Ok(())
     }
@@ -610,7 +612,7 @@ impl Db {
         Ok(self
             .conn
             .query_row(
-                "SELECT cfi, fraction FROM reading_positions WHERE book_id = ?1",
+                "SELECT location, fraction FROM reading_positions WHERE book_id = ?1",
                 [book_id],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )

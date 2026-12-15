@@ -20,9 +20,10 @@ calibrs is an alternative to Calibre for managing ebook, comic and manga librari
 3. **Writes are safe.** Rewrite to a temp copy, verify, then rename over the
    original. Leave unrelated content in the archive untouched. Refuse when unsafe
    (e.g. encrypted PDFs).
-4. **Management first.** EPUBs can be read in a built-in reader (foliate-js in the
-   system webview via `iced_wry`, chosen in Settings); other formats open in external
-   apps. No built-in editor.
+4. **Management first.** Books can be read in a built-in reader, or in external apps
+   (chosen per format in Settings). EPUBs use foliate-js in the system webview via
+   `iced_wry`; CBZ, CBR and PDF pages are decoded by `pages::PageSource` and drawn by
+   iced. No built-in editor.
 5. **Format-agnostic.** Don't store a duplicate per format variant. Sending to a Kobo
    converts on the fly (EPUB to KEPUB via `kepubverto`; CBZ/CBR to fixed-layout EPUB via
    `comically-core`, a git dependency, then KEPUB) instead of keeping both files.
@@ -32,8 +33,9 @@ calibrs is an alternative to Calibre for managing ebook, comic and manga librari
 - `crates/calibrs-core`: database, scanner, metadata readers/writers, file
   organization, launcher. No GUI dependencies.
 - `crates/calibrs-gui`: the [iced](https://iced.rs) application. `src/reader.rs` hosts
-  the EPUB reader: `assets/reader/` (page, glue `index.js`, vendored foliate-js) is
-  embedded and served with the book from a `calibrs://` custom protocol.
+  the reader. For EPUB, `assets/reader/` (page, glue `index.js`, vendored foliate-js) is
+  embedded and served with the book from a `calibrs://` custom protocol; for comics
+  and PDFs it keeps the decoded pages around the current one.
 
 ## Commands
 

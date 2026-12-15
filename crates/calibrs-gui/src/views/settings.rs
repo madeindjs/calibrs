@@ -1,6 +1,6 @@
 use crate::app::{App, Message};
 use crate::theme;
-use calibrs_core::model::{EpubReader, Format, LibraryKind, PageBackground, SortBy};
+use calibrs_core::model::{Format, LibraryKind, PageBackground, ReaderKind, SortBy};
 use iced::widget::{
     Space, button, column, container, pick_list, row, scrollable, slider, text, text_input, toggler,
 };
@@ -153,33 +153,29 @@ fn libraries(app: &App) -> Element<'_, Message> {
 
 fn readers(app: &App) -> Element<'_, Message> {
     let mut col = column![
-        text("EPUBs can open in the built-in reader. Otherwise each format opens with the command below, or the system default application when it is empty. `{}` is replaced by the file path.")
+        text("Books open in the built-in reader, or with an external command: `{}` is replaced by the file path, and an empty command uses the system default application.")
             .size(12)
             .color(theme::MUTED)
     ]
     .spacing(10);
     for format in Format::ALL {
-        let value = app
-            .config
-            .readers
-            .get(format.as_str())
-            .map(String::as_str)
-            .unwrap_or("");
-        let mut line = row![text(format.label()).width(60)]
-            .spacing(10)
-            .align_y(Alignment::Center);
-        let builtin = *format == Format::Epub && app.config.epub_reader == EpubReader::Builtin;
-        if *format == Format::Epub {
-            line = line.push(
-                pick_list(
-                    EpubReader::ALL,
-                    Some(app.config.epub_reader),
-                    Message::EpubReaderChanged,
-                )
-                .padding(8),
-            );
-        }
-        if !builtin {
+        let kind = app.config.reader_kind(*format);
+        let mut line = row![
+            text(format.label()).width(60),
+            pick_list(ReaderKind::ALL, Some(kind), move |k| {
+                Message::ReaderKindChanged(*format, k)
+            })
+            .padding(8),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center);
+        if kind == ReaderKind::External {
+            let value = app
+                .config
+                .readers
+                .get(format.as_str())
+                .map(String::as_str)
+                .unwrap_or("");
             line = line.push(
                 text_input("system default", value)
                     .on_input(move |v| Message::ReaderChanged(*format, v))

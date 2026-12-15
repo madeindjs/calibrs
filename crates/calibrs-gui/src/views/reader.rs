@@ -1,10 +1,11 @@
-//! The built-in EPUB reader: the webview, with a bar to turn pages and see progress.
+//! The built-in reader: the EPUB webview or a comic / PDF page, with a bar to turn
+//! pages and see progress.
 
 use crate::app::{App, Message};
-use crate::reader::ReaderState;
+use crate::reader::{PageViewer, ReaderState, ReaderView};
 use crate::theme;
-use iced::widget::{button, column, container, row, slider, text};
-use iced::{Alignment, Element, Length};
+use iced::widget::{Space, button, column, container, image, mouse_area, row, slider, stack, text};
+use iced::{Alignment, ContentFit, Element, Length};
 
 pub fn view(app: &App) -> Element<'_, Message> {
     let Some(reader) = &app.reader else {
@@ -12,13 +13,46 @@ pub fn view(app: &App) -> Element<'_, Message> {
             .center(Length::Fill)
             .into();
     };
-    column![
-        iced_wry::webview(&reader.controller)
+    let content: Element<'_, Message> = match &reader.view {
+        ReaderView::Web(controller) => iced_wry::webview(controller)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into(),
+        ReaderView::Pages(viewer) => page(viewer),
+    };
+    column![content, bottom_bar(app, reader)].into()
+}
+
+/// The current page, fitted in the window. Clicking its left or right half turns
+/// the page that way.
+fn page(viewer: &PageViewer) -> Element<'_, Message> {
+    let picture: Element<'_, Message> = match viewer.pages.get(&viewer.current) {
+        Some(handle) => image(handle.clone())
+            .content_fit(ContentFit::Contain)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into(),
+        None if viewer.source.is_none() => loading("Opening the book…"),
+        None => loading("Loading the page…"),
+    };
+    let half = |right| {
+        mouse_area(Space::new().width(Length::Fill).height(Length::Fill))
+            .on_press(Message::ReaderTurn(right))
+    };
+    stack![
+        container(picture)
+            .padding(8)
             .width(Length::Fill)
             .height(Length::Fill),
-        bottom_bar(app, reader),
+        row![half(false), half(true)],
     ]
     .into()
+}
+
+fn loading(label: &str) -> Element<'_, Message> {
+    container(text(label).size(14).color(theme::MUTED))
+        .center(Length::Fill)
+        .into()
 }
 
 fn bottom_bar<'a>(app: &'a App, reader: &'a ReaderState) -> Element<'a, Message> {
@@ -42,7 +76,7 @@ fn bottom_bar<'a>(app: &'a App, reader: &'a ReaderState) -> Element<'a, Message>
         .spacing(8)
         .align_y(Alignment::Center)
         .into(),
-        None => text(reader.chapter.as_deref().unwrap_or(""))
+        None => text(reader.label.as_deref().unwrap_or(""))
             .size(13)
             .color(theme::MUTED)
             .into(),

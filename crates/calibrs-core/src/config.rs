@@ -1,7 +1,7 @@
 //! Application paths and user configuration (TOML).
 
 use crate::device::ComicProfile;
-use crate::model::{EpubReader, PageBackground, SortBy};
+use crate::model::{Format, PageBackground, ReaderKind, SortBy};
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -46,8 +46,9 @@ pub struct Config {
     /// `{}` is replaced by the file path; without it the path is appended.
     /// Formats without an entry use the system default application.
     pub readers: BTreeMap<String, String>,
-    /// Whether EPUBs open in the built-in reader or in `readers`.
-    pub epub_reader: EpubReader,
+    /// Formats opened with `readers` (or the system default) instead of the built-in
+    /// reader, by format (`epub = "external"`). Missing formats use the built-in one.
+    pub reader_kinds: BTreeMap<String, ReaderKind>,
     /// Width of the cover cards in the grid, in logical pixels.
     pub card_width: f32,
     /// Order of the books and series in the grid.
@@ -71,7 +72,7 @@ impl Default for Config {
     fn default() -> Self {
         Config {
             readers: BTreeMap::new(),
-            epub_reader: EpubReader::Builtin,
+            reader_kinds: BTreeMap::new(),
             card_width: 170.0,
             sort: SortBy::Title,
             page_background: PageBackground::Scrolling,
@@ -85,6 +86,22 @@ impl Default for Config {
 }
 
 impl Config {
+    /// Where books of `format` open.
+    pub fn reader_kind(&self, format: Format) -> ReaderKind {
+        self.reader_kinds
+            .get(format.as_str())
+            .copied()
+            .unwrap_or_default()
+    }
+
+    pub fn set_reader_kind(&mut self, format: Format, kind: ReaderKind) {
+        if kind == ReaderKind::default() {
+            self.reader_kinds.remove(format.as_str());
+        } else {
+            self.reader_kinds.insert(format.as_str().to_owned(), kind);
+        }
+    }
+
     pub fn load(path: &Path) -> Result<Self> {
         match std::fs::read_to_string(path) {
             Ok(s) => toml::from_str(&s).map_err(|e| Error::Config(e.to_string())),
@@ -122,9 +139,9 @@ mod tests {
         let path = dir.path().join("a/config.toml");
         let mut c = Config {
             card_width: 200.0,
-            epub_reader: EpubReader::External,
             ..Default::default()
         };
+        c.set_reader_kind(Format::Pdf, ReaderKind::External);
         c.readers.insert("cbz".into(), "mcomix {}".into());
         c.kobo_comics.insert(
             "N4282412345678".into(),
@@ -144,8 +161,9 @@ mod tests {
         let c: Config = toml::from_str("[readers]\nepub = \"foliate\"").unwrap();
         assert_eq!(c.readers["epub"], "foliate");
         assert_eq!(c.card_width, Config::default().card_width);
-        assert_eq!(c.epub_reader, EpubReader::Builtin);
-        let c: Config = toml::from_str("epub_reader = \"external\"").unwrap();
-        assert_eq!(c.epub_reader, EpubReader::External);
+        assert_eq!(c.reader_kind(Format::Cbz), ReaderKind::Builtin);
+        let c: Config = toml::from_str("[reader_kinds]\npdf = \"external\"").unwrap();
+        assert_eq!(c.reader_kind(Format::Pdf), ReaderKind::External);
+        assert_eq!(c.reader_kind(Format::Epub), ReaderKind::Builtin);
     }
 }

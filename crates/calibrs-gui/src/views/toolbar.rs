@@ -38,6 +38,12 @@ pub fn view(app: &App) -> Element<'_, Message> {
         Route::Books {
             author: Some(a), ..
         } => a.clone(),
+        Route::Device(mount) => app
+            .devices
+            .iter()
+            .find(|d| &d.mount == mount)
+            .map_or("Device", |d| d.kind.label())
+            .to_owned(),
         _ => match scope {
             Scope::All => "All libraries".to_owned(),
             Scope::Kind(k) => k.label().to_owned(),
@@ -47,6 +53,8 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let table = matches!(app.route, Route::Table(_));
     if table {
         bar = bar.push(text("Edit metadata").size(20));
+    } else if matches!(app.route, Route::Device(_)) {
+        bar = bar.push(text(heading).size(20));
     } else if !detail {
         bar = bar.push(text(heading).size(20));
         bar = bar.push(Space::new().width(12));

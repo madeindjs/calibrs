@@ -69,8 +69,9 @@ fn content_header(_app: &App) -> Element<'_, Message> {
 
 fn main_content(app: &App) -> Element<'_, Message> {
     match &app.route {
+        Route::Device(_) if app.cards.is_empty() => device_empty_state(app),
         Route::Series(_) | Route::Books { .. } if app.cards.is_empty() => empty_state(app),
-        Route::Series(_) | Route::Books { .. } => {
+        Route::Series(_) | Route::Books { .. } | Route::Device(_) => {
             grid::view(&app.cards, app.config.card_width, app.scroll_y)
         }
         Route::Table(_) => table::view(app),
@@ -79,6 +80,17 @@ fn main_content(app: &App) -> Element<'_, Message> {
         Route::BookDetail(_) => book_detail::view(app),
         Route::Settings => Space::new().into(),
     }
+}
+
+fn device_empty_state(app: &App) -> Element<'_, Message> {
+    let title = if app.device_books.is_none() {
+        "Reading the device…"
+    } else if !app.search.trim().is_empty() {
+        "Nothing matches your search"
+    } else {
+        "No book on this device"
+    };
+    container(text(title).size(22)).center(Length::Fill).into()
 }
 
 fn empty_state(app: &App) -> Element<'_, Message> {

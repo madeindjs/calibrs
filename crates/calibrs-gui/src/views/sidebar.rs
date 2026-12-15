@@ -104,6 +104,34 @@ pub fn view(app: &App) -> Element<'_, Message> {
             .push(container(text("No library yet").size(13).color(theme::MUTED)).padding([4, 12]));
     }
 
+    if !app.devices.is_empty() {
+        items = items.push(section("DEVICES"));
+        for dev in &app.devices {
+            let name = dev
+                .mount
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let route = Route::Device(dev.mount.clone());
+            let mut content = row![
+                text(dev.kind.label()).size(14).width(Length::Fill),
+                text(name).size(10).color(theme::MUTED),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center);
+            if let Some(n) = dev.book_count {
+                content = content.push(text(n.to_string()).size(12).color(theme::MUTED));
+            }
+            items = items.push(
+                button(content)
+                    .on_press(Message::Navigate(route.clone()))
+                    .width(Length::Fill)
+                    .padding([8, 12])
+                    .style(theme::nav(app.route == route)),
+            );
+        }
+    }
+
     let bottom = nav("⚙  Settings", Route::Settings, app.route == Route::Settings);
     container(
         column![

@@ -1,7 +1,7 @@
 use calibrs_core::Db;
 use calibrs_core::db::BookQuery;
-use calibrs_core::model::{BookEdit, LibraryKind, SortBy};
-use calibrs_core::scan::{ScanEvent, scan_library};
+use calibrs_core::model::{BookEdit, Format, LibraryKind, SortBy};
+use calibrs_core::scan::{FolderPreview, ScanEvent, preview_folder, scan_library};
 use std::io::Write;
 use std::path::Path;
 use std::sync::Mutex;
@@ -51,6 +51,32 @@ fn fixture() -> Fixture {
         db,
         lib,
     }
+}
+
+#[test]
+fn folder_preview_counts_files_and_extracts_a_few_covers() {
+    let f = fixture();
+    let preview = preview_folder(&f.root, &f.covers, 3);
+    assert_eq!(preview.counts, [(Format::Cbz, 5)]);
+    assert_eq!(preview.total(), 5);
+    assert_eq!(preview.covers.len(), 3, "broken.cbz is skipped");
+    assert!(preview.covers.iter().all(|c| c.is_file()));
+
+    // The scan finds the same thumbnails.
+    scan_library(&f.db, &f.lib, &f.covers, |_| {}).unwrap();
+    let covers: Vec<_> =
+        f.db.books(&BookQuery::default())
+            .unwrap()
+            .into_iter()
+            .filter_map(|b| b.cover_path)
+            .collect();
+    assert!(preview.covers.iter().all(|c| covers.contains(c)));
+
+    let empty = tempfile::tempdir().unwrap();
+    assert_eq!(
+        preview_folder(empty.path(), &f.covers, 3),
+        FolderPreview::default()
+    );
 }
 
 #[test]

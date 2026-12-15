@@ -75,6 +75,48 @@ fn walk(root: &Path) -> Vec<FoundFile> {
         .collect()
 }
 
+/// What a folder would bring as a new library.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FolderPreview {
+    /// Number of supported files, per format (formats without files are left out).
+    pub counts: Vec<(Format, usize)>,
+    /// Thumbnails of the first covers found, saved where the scan will look for them.
+    pub covers: Vec<PathBuf>,
+}
+
+impl FolderPreview {
+    pub fn total(&self) -> usize {
+        self.counts.iter().map(|(_, n)| n).sum()
+    }
+}
+
+/// Count the book files below `root` and extract up to `max_covers` covers,
+/// reading at most a few files so a large folder answers quickly.
+pub fn preview_folder(root: &Path, covers_dir: &Path, max_covers: usize) -> FolderPreview {
+    let mut found = walk(root);
+    found.sort_by(|a, b| a.path.cmp(&b.path));
+    let counts = Format::ALL
+        .iter()
+        .map(|&format| (format, found.iter().filter(|f| f.format == format).count()))
+        .filter(|(_, n)| *n > 0)
+        .collect();
+    let covers = found
+        .iter()
+        .take(max_covers * 4)
+        .filter_map(|f| {
+            let dest = thumbs::thumbnail_path(covers_dir, &f.path, f.mtime);
+            if dest.is_file() {
+                return Some(dest);
+            }
+            let bytes = metadata::extract(&f.path).ok()?.cover?;
+            thumbs::write_thumbnail(&bytes, &dest).ok()?;
+            Some(dest)
+        })
+        .take(max_covers)
+        .collect();
+    FolderPreview { counts, covers }
+}
+
 /// Read one file into a `NewBook`. Never fails: unreadable files are still
 /// listed (title from the file name) and the error is returned alongside.
 fn process(library: &Library, covers_dir: &Path, f: &FoundFile) -> (NewBook, Option<String>) {

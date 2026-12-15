@@ -5,6 +5,7 @@ pub mod book_detail;
 pub mod book_fx;
 pub mod fan;
 pub mod grid;
+pub mod libraries;
 pub mod reader;
 pub mod send_dialog;
 pub mod series_detail;
@@ -104,7 +105,7 @@ fn main_content(app: &App) -> Element<'_, Message> {
                 app.anim_elapsed,
             ),
         ),
-        Route::Home | Route::Kind(_) | Route::Device(_) => hover_backdrop(
+        Route::Home | Route::Kind(_) | Route::Device(_) | Route::Libraries => hover_backdrop(
             app,
             grid::view(
                 &app.cards,
@@ -117,6 +118,8 @@ fn main_content(app: &App) -> Element<'_, Message> {
         Route::SeriesDetail(_) => hover_backdrop(app, series_detail::view(app)),
         Route::BookDetail(_) => book_detail::view(app),
         Route::Settings => settings::view(app),
+        Route::AddLibrary => libraries::add_page(app),
+        Route::LibrarySettings(id) => libraries::settings_view(app, *id),
         Route::Reader(_) => reader::view(app),
     }
 }
@@ -154,7 +157,7 @@ fn empty_state(app: &App) -> Element<'_, Message> {
         (
             "Your bookshelf is empty",
             button(text("Add a library folder"))
-                .on_press(Message::Navigate(Route::Settings))
+                .on_press(Message::Navigate(Route::AddLibrary))
                 .padding([10, 18])
                 .style(theme::primary)
                 .into(),

@@ -1,12 +1,12 @@
-use crate::app::{App, Message};
+use crate::app::{App, Message, Route};
 use crate::theme;
-use calibrs_core::model::{Format, LibraryKind, PageBackground, ReaderKind, SortBy};
+use calibrs_core::model::{Format, PageBackground, ReaderKind, SortBy};
 use iced::widget::{
-    Space, button, column, container, pick_list, row, scrollable, slider, text, text_input, toggler,
+    button, column, container, pick_list, row, scrollable, slider, text, text_input, toggler,
 };
 use iced::{Alignment, Element, Length};
 
-fn card<'a>(title: &'a str, content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+pub fn card<'a>(title: &'a str, content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
     container(column![text(title).size(17), content.into()].spacing(14))
         .padding(18)
         .width(Length::Fill)
@@ -14,141 +14,32 @@ fn card<'a>(title: &'a str, content: impl Into<Element<'a, Message>>) -> Element
         .into()
 }
 
+/// One row per library, each leading to its options.
 fn libraries(app: &App) -> Element<'_, Message> {
-    let mut list = column![].spacing(8);
-    for lib in &app.libraries {
-        let scanning = app.scanning.get(&lib.id);
-        let status = match (scanning, lib.root_path.is_dir()) {
-            (Some(p), _) => format!("scanning {}/{}", p.done, p.total),
-            (None, false) => "folder not found".into(),
-            (None, true) => lib.kind.label().to_owned(),
-        };
-        let remove: Element<'_, Message> = if app.confirm_remove == Some(lib.id) {
-            row![
-                button(text("Confirm removal").size(13))
-                    .on_press(Message::RemoveLibrary(lib.id))
-                    .style(theme::danger),
-                button(text("Cancel").size(13))
-                    .on_press(Message::ConfirmRemove(None))
-                    .style(theme::secondary),
-            ]
-            .spacing(6)
-            .into()
-        } else {
-            button(text("Remove").size(13))
-                .on_press(Message::ConfirmRemove(Some(lib.id)))
-                .style(theme::danger)
-                .into()
-        };
-        let lib_id = lib.id;
-        let organize = column![
-            row![
-                text_input(
-                    "Organize files, e.g. {series}/{authors} - {title} ({published}) [{language}]",
-                    lib.organize_format.as_deref().unwrap_or(""),
-                )
-                .on_input(move |v| Message::LibraryFormatChanged(lib_id, v))
-                .size(13)
-                .padding(6)
-                .style(theme::input),
-                button(text("Organize now").size(13))
-                    .on_press_maybe(
-                        (lib.organize_format.is_some() && !app.upgrading)
-                            .then_some(Message::OrganizeLibrary(lib_id))
-                    )
-                    .style(theme::secondary),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center),
-            text("Files move when you save metadata. Click a tag to add it:")
-                .size(11)
-                .color(theme::MUTED),
-            row(calibrs_core::organize::PLACEHOLDERS.iter().map(|tag| {
-                let current = lib.organize_format.clone().unwrap_or_default();
-                button(text(format!("{{{tag}}}")).size(11))
-                    .on_press(Message::LibraryFormatChanged(
-                        lib_id,
-                        format!("{current}{{{tag}}}"),
-                    ))
-                    .padding([2, 6])
-                    .style(theme::secondary)
-                    .into()
-            }))
-            .spacing(4)
-            .wrap(),
-        ]
-        .spacing(4);
-        list = list.push(
-            column![
-                row![
-                    column![
-                        text(&lib.name).size(15),
-                        text(lib.root_path.display().to_string())
-                            .size(12)
-                            .color(theme::MUTED),
-                    ]
-                    .spacing(2)
-                    .width(Length::Fill),
-                    text(status).size(12).color(theme::MUTED),
-                    button(text("Rescan").size(13))
-                        .on_press_maybe(scanning.is_none().then_some(Message::Rescan(lib.id)))
-                        .style(theme::secondary),
-                    remove,
-                ]
-                .spacing(12)
-                .align_y(Alignment::Center),
-                organize,
-            ]
-            .spacing(8),
-        );
-    }
     if app.libraries.is_empty() {
-        list = list.push(
-            text("Add a folder containing your EPUB, CBZ, CBR or PDF files. Files stay where they are: calibrs only reads them.")
-                .size(13)
-                .color(theme::MUTED),
-        );
+        return button(text("Add a library folder").size(13))
+            .on_press(Message::Navigate(Route::AddLibrary))
+            .style(theme::secondary)
+            .into();
     }
-
-    let form = &app.new_library;
-    let folder = form
-        .path
-        .as_ref()
-        .map(|p| p.display().to_string())
-        .unwrap_or_else(|| "No folder selected".into());
-    let add = column![
-        text("Add a library").size(14),
-        row![
-            button(text("Choose folder…").size(13))
-                .on_press(Message::PickFolder)
-                .style(theme::secondary),
-            text(folder).size(13).color(theme::MUTED),
-        ]
-        .spacing(10)
-        .align_y(Alignment::Center),
-        row![
-            text_input("Name", &form.name)
-                .on_input(Message::NewLibraryName)
-                .padding(8)
-                .width(240)
-                .style(theme::input),
-            pick_list(LibraryKind::ALL, Some(form.kind), Message::NewLibraryKind).padding(8),
-            button(text("Add").size(14))
-                .on_press_maybe(form.path.is_some().then_some(Message::AddLibrary))
-                .padding([8, 18])
-                .style(theme::primary),
-        ]
-        .spacing(10)
-        .align_y(Alignment::Center),
-        text("Comics and Manga libraries group books by folder (one folder per series).")
-            .size(12)
-            .color(theme::MUTED),
-    ]
-    .spacing(10);
-
-    column![list, Space::new().height(6), add]
-        .spacing(10)
+    column(app.libraries.iter().map(|lib| {
+        button(
+            column![
+                text(&lib.name).size(14),
+                text(lib.root_path.display().to_string())
+                    .size(12)
+                    .color(theme::MUTED),
+            ]
+            .spacing(2),
+        )
+        .on_press(Message::Navigate(Route::LibrarySettings(lib.id)))
+        .width(Length::Fill)
+        .padding([8, 10])
+        .style(theme::nav(false))
         .into()
+    }))
+    .spacing(2)
+    .into()
 }
 
 fn readers(app: &App) -> Element<'_, Message> {
@@ -261,11 +152,11 @@ pub fn view(app: &App) -> Element<'_, Message> {
 
     scrollable(
         column![
-            card("Libraries", libraries(app)),
+            card("General", general),
             card("UI", ui),
-            card("Readers", readers(app)),
+            card("Reader", readers(app)),
             card("Ebooks format", formats),
-            card("General", general)
+            card("Libraries", libraries(app)),
         ]
         .spacing(16)
         .padding([0, 20])

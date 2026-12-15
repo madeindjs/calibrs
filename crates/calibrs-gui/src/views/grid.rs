@@ -102,6 +102,8 @@ pub struct Card {
     pub pile: Option<Vec<PathBuf>>,
     /// Book file whose pages are shown behind the grid while the card is hovered.
     pub pages: Option<PathBuf>,
+    /// Shown on the placeholder cover instead of the initials of the title (e.g. "+").
+    pub icon: Option<String>,
     /// Context menu entries shown on right click: (label, action).
     pub menu: Vec<(String, Message)>,
 }
@@ -244,12 +246,14 @@ fn single_cover<'a>(
     let base: Element<'a, Message> = match &handle {
         // The cover image itself is drawn (and tilted) by `book`.
         Some(_) => Space::new().width(width).height(height).into(),
-        None => container(text(initials(&card.title)).size(width / 4.0))
-            .center(Length::Fill)
-            .width(width)
-            .height(height)
-            .style(theme::placeholder_cover)
-            .into(),
+        None => container(
+            text(card.icon.clone().unwrap_or_else(|| initials(&card.title))).size(width / 4.0),
+        )
+        .center(Length::Fill)
+        .width(width)
+        .height(height)
+        .style(theme::placeholder_cover)
+        .into(),
     };
 
     let mut layers = stack![base].width(width).height(height);

@@ -30,6 +30,12 @@ pub enum Route {
     /// Metadata editor for the books of the screen it was opened from.
     Table(TableScope),
     Settings,
+    /// The library folders, one tile each.
+    Libraries,
+    /// Form adding a library folder.
+    AddLibrary,
+    /// Options of one library (organization of the files, rescan, removal).
+    LibrarySettings(Id),
     /// Books stored on the device mounted at this path.
     Device(PathBuf),
     /// The book open in the built-in reader.
@@ -39,7 +45,18 @@ pub enum Route {
 impl Route {
     /// Routes whose content is a grid of cards.
     pub fn is_grid(&self) -> bool {
-        matches!(self, Route::Home | Route::Kind(_) | Route::Device(_))
+        matches!(
+            self,
+            Route::Home | Route::Kind(_) | Route::Device(_) | Route::Libraries
+        )
+    }
+
+    /// Routes managing the library folders.
+    pub fn is_libraries(&self) -> bool {
+        matches!(
+            self,
+            Route::Libraries | Route::AddLibrary | Route::LibrarySettings(_)
+        )
     }
 
     /// Routes that the search replaces with a flat list of results.
@@ -68,7 +85,12 @@ impl TableScope {
             Route::SeriesDetail(id) => TableScope::Series(*id),
             Route::BookDetail(id) | Route::Reader(id) => TableScope::Book(*id),
             Route::Table(scope) => *scope,
-            Route::Home | Route::Settings | Route::Device(_) => TableScope::All,
+            Route::Home
+            | Route::Settings
+            | Route::Libraries
+            | Route::AddLibrary
+            | Route::LibrarySettings(_)
+            | Route::Device(_) => TableScope::All,
         }
     }
 
@@ -165,6 +187,7 @@ pub enum Message {
     NewLibraryKind(LibraryKind),
     PickFolder,
     FolderPicked(Option<PathBuf>),
+    FolderPreviewed(PathBuf, scan::FolderPreview),
     AddLibrary,
     RemoveLibrary(Id),
     ConfirmRemove(Option<Id>),
@@ -394,11 +417,59 @@ impl SendDialog {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct NewLibrary {
     pub name: String,
     pub path: Option<PathBuf>,
     pub kind: LibraryKind,
+    /// Files and covers found in `path`; `None` while it is being read.
+    pub preview: Option<scan::FolderPreview>,
+    /// The folder drawn like the piles of the Libraries screen.
+    pub card: Card,
+}
+
+impl Default for NewLibrary {
+    fn default() -> Self {
+        let mut form = NewLibrary {
+            name: String::new(),
+            path: None,
+            kind: LibraryKind::default(),
+            preview: None,
+            card: add_library_card(),
+        };
+        form.refresh_card();
+        form
+    }
+}
+
+impl NewLibrary {
+    /// Rebuild `card` after a change of the form.
+    pub fn refresh_card(&mut self) {
+        let card = &mut self.card;
+        card.on_press = Message::PickFolder;
+        if self.path.is_none() {
+            card.title = "Choose a folder".to_owned();
+            card.subtitle = Some("EPUB, CBZ, CBR or PDF files".to_owned());
+            return;
+        }
+        card.title = Some(self.name.trim())
+            .filter(|n| !n.is_empty())
+            .unwrap_or("Library")
+            .to_owned();
+        card.badge = Some(self.kind.label().to_owned());
+        card.icon = None;
+        let covers = self.preview.as_ref().map_or(&[][..], |p| &p.covers[..]);
+        card.cover = covers.first().cloned();
+        card.pile = Some(covers.iter().skip(1).cloned().collect());
+        card.subtitle = Some(match &self.preview {
+            None => "Looking for books…".to_owned(),
+            Some(p) => match p.total() {
+                0 => "No book found".to_owned(),
+                1 => "1 file".to_owned(),
+                n => format!("{n} files"),
+            },
+        });
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -517,7 +588,7 @@ impl App {
         app.table.set_visible_from_keys(&app.config.table_columns);
         app.reload_libraries();
         if app.libraries.is_empty() && app.db.is_ok() {
-            app.route = Route::Settings;
+            app.route = Route::AddLibrary;
         }
         app.reload();
         // Pick up changes made while the app was closed.
@@ -683,6 +754,16 @@ impl App {
                 path.push(("Reading".to_owned(), Some(route.clone())));
             }
             Route::Settings => path.push(("Settings".to_owned(), Some(route.clone()))),
+            Route::Libraries => path.push(("Libraries".to_owned(), Some(route.clone()))),
+            Route::AddLibrary => {
+                self.trail(&Route::Libraries, path);
+                path.push(("Add library".to_owned(), Some(route.clone())));
+            }
+            Route::LibrarySettings(id) => {
+                self.trail(&Route::Libraries, path);
+                let name = self.library_name(*id).unwrap_or("Library");
+                path.push((name.to_owned(), Some(route.clone())));
+            }
             Route::Device(mount) => {
                 let name = self
                     .devices
@@ -691,6 +772,13 @@ impl App {
                     .map_or("Device", |d| d.kind.label());
                 path.push((name.to_owned(), Some(route.clone())));
             }
+        }
+    }
+
+    /// The library tiles show the scan progress.
+    fn refresh_libraries_screen(&mut self) {
+        if self.route == Route::Libraries {
+            self.reload();
         }
     }
 
@@ -797,7 +885,22 @@ impl App {
                     }
                     self.table.set_books(db.books(&q)?);
                 }
-                Route::Settings => {}
+                Route::Libraries => {
+                    let mut cards = Vec::new();
+                    for lib in &self.libraries {
+                        let covers = db.sample_covers(Scope::Library(lib.id), 3)?;
+                        let status = library_status(lib, self.scanning.get(&lib.id));
+                        cards.push(library_pile(lib, status, covers));
+                    }
+                    cards.push(add_library_card());
+                    self.cards = cards;
+                }
+                Route::Settings | Route::AddLibrary => {}
+                Route::LibrarySettings(id) => {
+                    if !self.libraries.iter().any(|l| l.id == *id) {
+                        return Err(calibrs_core::Error::NotFound);
+                    }
+                }
                 Route::Device(mount) => {
                     self.cards =
                         device_cards(self.device_books.get(mount), &self.search, self.config.sort)
@@ -807,7 +910,10 @@ impl App {
         })();
         if let Err(calibrs_core::Error::NotFound) = result {
             // The item disappeared (rescan, edit): go back to a safe place.
-            self.route = Route::Home;
+            self.route = match self.route {
+                Route::LibrarySettings(_) => Route::Libraries,
+                _ => Route::Home,
+            };
             self.reload();
         } else {
             self.report(result);
@@ -1648,8 +1754,14 @@ impl App {
                 self.reload();
             }
 
-            Message::NewLibraryName(name) => self.new_library.name = name,
-            Message::NewLibraryKind(kind) => self.new_library.kind = kind,
+            Message::NewLibraryName(name) => {
+                self.new_library.name = name;
+                self.new_library.refresh_card();
+            }
+            Message::NewLibraryKind(kind) => {
+                self.new_library.kind = kind;
+                self.new_library.refresh_card();
+            }
             Message::PickFolder => {
                 return Task::perform(
                     async {
@@ -1663,14 +1775,40 @@ impl App {
                 );
             }
             Message::FolderPicked(path) => {
-                if let Some(path) = path {
-                    if self.new_library.name.trim().is_empty() {
-                        self.new_library.name = path
-                            .file_name()
-                            .map(|n| n.to_string_lossy().into_owned())
-                            .unwrap_or_default();
-                    }
-                    self.new_library.path = Some(path);
+                let Some(path) = path else {
+                    return Task::none();
+                };
+                let folder_name = |p: &std::path::Path| {
+                    p.file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default()
+                };
+                let form = &mut self.new_library;
+                // Follow the folder unless the name was typed.
+                let typed = !form.name.trim().is_empty()
+                    && form.path.as_deref().map(folder_name) != Some(form.name.clone());
+                if !typed {
+                    form.name = folder_name(&path);
+                }
+                form.path = Some(path.clone());
+                form.preview = None;
+                form.refresh_card();
+                let covers = self.paths.covers.clone();
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                let folder = path.clone();
+                std::thread::spawn(move || {
+                    let _ = tx.send(scan::preview_folder(&folder, &covers, 3));
+                });
+                return Task::perform(async move { rx.await.unwrap_or_default() }, move |p| {
+                    Message::FolderPreviewed(path, p)
+                });
+            }
+            Message::FolderPreviewed(path, preview) => {
+                let form = &mut self.new_library;
+                // A preview of a folder that was replaced in the meantime is dropped.
+                if form.path.as_ref() == Some(&path) {
+                    form.preview = Some(preview);
+                    form.refresh_card();
                 }
             }
             Message::AddLibrary => {
@@ -1699,7 +1837,7 @@ impl App {
                     let r = db.remove_library(id);
                     self.report(r);
                     self.reload_libraries();
-                    self.reload();
+                    return self.navigate(Route::Libraries);
                 }
             }
             Message::ConfirmRemove(id) => self.confirm_remove = id,
@@ -1758,9 +1896,11 @@ impl App {
             Message::Scan(id, event) => match event {
                 Ok(ScanEvent::Started { total, .. }) => {
                     self.scanning.insert(id, ScanProgress { done: 0, total });
+                    self.refresh_libraries_screen();
                 }
                 Ok(ScanEvent::Progress { done, total, .. }) => {
                     self.scanning.insert(id, ScanProgress { done, total });
+                    self.refresh_libraries_screen();
                 }
                 Ok(ScanEvent::Finished(summary)) => return self.scan_finished(id, Some(summary)),
                 Err(e) => {
@@ -2063,7 +2203,61 @@ pub fn series_card(s: Series, (propose_epub3, propose_cbz): (bool, bool)) -> Car
         on_open: None,
         pile: Some(Vec::new()),
         pages: None,
+        icon: None,
         menu,
+    }
+}
+
+/// Scan progress, a missing folder, or the type of the library.
+pub fn library_status(lib: &Library, scanning: Option<&ScanProgress>) -> String {
+    match (scanning, lib.root_path.is_dir()) {
+        (Some(p), _) => format!("scanning {}/{}", p.done, p.total),
+        (None, false) => "folder not found".into(),
+        (None, true) => lib.kind.label().to_owned(),
+    }
+}
+
+/// Pile of a library folder on the Libraries screen.
+fn library_pile(lib: &Library, status: String, covers: Vec<PathBuf>) -> Card {
+    let settings = Message::Navigate(Route::LibrarySettings(lib.id));
+    Card {
+        title: lib.name.clone(),
+        subtitle: Some(lib.root_path.display().to_string()),
+        cover: covers.first().cloned(),
+        badge: Some(status),
+        pill: None,
+        on_device: None,
+        progress: None,
+        read: false,
+        on_press: settings.clone(),
+        on_open: None,
+        pile: Some(covers.into_iter().skip(1).collect()),
+        pages: None,
+        icon: None,
+        menu: vec![
+            ("Settings".to_owned(), settings),
+            ("Rescan".to_owned(), Message::Rescan(lib.id)),
+        ],
+    }
+}
+
+/// Last card of the Libraries screen.
+fn add_library_card() -> Card {
+    Card {
+        title: "Add a library".to_owned(),
+        subtitle: Some("EPUB, CBZ, CBR or PDF folder".to_owned()),
+        cover: None,
+        badge: None,
+        pill: None,
+        on_device: None,
+        progress: None,
+        read: false,
+        on_press: Message::Navigate(Route::AddLibrary),
+        on_open: None,
+        pile: None,
+        pages: None,
+        icon: Some("+".to_owned()),
+        menu: Vec::new(),
     }
 }
 
@@ -2082,6 +2276,7 @@ fn kind_pile(kind: LibraryKind, count: i64, covers: Vec<PathBuf>) -> Card {
         on_open: None,
         pile: Some(covers.into_iter().skip(1).collect()),
         pages: None,
+        icon: None,
         menu: Vec::new(),
     }
 }
@@ -2101,6 +2296,7 @@ fn device_pile(dev: &Device, count: Option<usize>) -> Card {
         on_open: None,
         pile: Some(Vec::new()),
         pages: None,
+        icon: None,
         menu: Vec::new(),
     }
 }
@@ -2150,6 +2346,7 @@ pub fn device_card(b: &DeviceBook) -> Card {
         on_open: Some(Message::OpenDeviceBook(b.path.clone())),
         pile: None,
         pages: Some(b.path.clone()),
+        icon: None,
         menu: vec![
             (
                 "▶  Read".to_owned(),
@@ -2257,6 +2454,7 @@ pub fn book_card(b: Book, (propose_epub3, propose_cbz): (bool, bool)) -> Card {
         on_open: Some(Message::OpenBook(b.id)),
         pile: None,
         pages: Some(b.path),
+        icon: None,
         menu,
     }
 }
@@ -2527,6 +2725,12 @@ mod tests {
         assert!(Route::Home.is_grid());
         assert!(Route::Kind(LibraryKind::Manga).is_grid());
         assert!(!Route::Settings.is_grid());
+        assert!(Route::Libraries.is_grid());
+        for route in [Route::AddLibrary, Route::LibrarySettings(1)] {
+            assert!(!route.is_grid());
+            assert!(!route.is_searchable());
+            assert_eq!(TableScope::of(&route), TableScope::All);
+        }
         assert!(Route::BookDetail(1).is_searchable());
         assert!(!Route::Table(TableScope::All).is_searchable());
     }

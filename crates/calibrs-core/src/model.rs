@@ -199,10 +199,18 @@ impl Book {
                 format!("{n}")
             }
         };
-        match (self.volume, self.chapter, self.series_index) {
-            (Some(v), _, _) => Some(format!("Vol. {}", fmt(v))),
-            (None, Some(c), _) => Some(format!("#{}", fmt(c))),
-            (None, None, Some(i)) => Some(format!("#{}", fmt(i))),
+        // `series_index` is what the `#` column and the metadata editor show
+        // (and what the user edits), so it wins over the parsed numbering.
+        if let Some(i) = self.series_index {
+            return Some(if self.volume == Some(i) && self.chapter.is_none() {
+                format!("Vol. {}", fmt(i))
+            } else {
+                format!("#{}", fmt(i))
+            });
+        }
+        match (self.volume, self.chapter) {
+            (Some(v), _) => Some(format!("Vol. {}", fmt(v))),
+            (None, Some(c)) => Some(format!("#{}", fmt(c))),
             _ => None,
         }
     }

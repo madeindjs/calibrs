@@ -59,7 +59,7 @@ str_enum!(Format { Epub => "epub", Cbz => "cbz", Cbr => "cbr", Pdf => "pdf" });
 impl Format {
     /// Edits are written back into the file itself (not only the database).
     pub fn writes_metadata(self) -> bool {
-        matches!(self, Format::Epub | Format::Cbz)
+        matches!(self, Format::Epub | Format::Cbz | Format::Pdf)
     }
 
     pub fn label(self) -> &'static str {

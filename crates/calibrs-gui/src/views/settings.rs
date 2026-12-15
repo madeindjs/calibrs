@@ -78,26 +78,29 @@ fn libraries(app: &App) -> Element<'_, Message> {
             .wrap(),
         ]
         .spacing(4);
-        list = list.push(column![
-            row![
-                column![
-                    text(&lib.name).size(15),
-                    text(lib.root_path.display().to_string())
-                        .size(12)
-                        .color(theme::MUTED),
+        list = list.push(
+            column![
+                row![
+                    column![
+                        text(&lib.name).size(15),
+                        text(lib.root_path.display().to_string())
+                            .size(12)
+                            .color(theme::MUTED),
+                    ]
+                    .spacing(2)
+                    .width(Length::Fill),
+                    text(status).size(12).color(theme::MUTED),
+                    button(text("Rescan").size(13))
+                        .on_press_maybe(scanning.is_none().then_some(Message::Rescan(lib.id)))
+                        .style(theme::secondary),
+                    remove,
                 ]
-                .spacing(2)
-                .width(Length::Fill),
-                text(status).size(12).color(theme::MUTED),
-                button(text("Rescan").size(13))
-                    .on_press_maybe(scanning.is_none().then_some(Message::Rescan(lib.id)))
-                    .style(theme::secondary),
-                remove,
+                .spacing(12)
+                .align_y(Alignment::Center),
+                organize,
             ]
-            .spacing(12)
-            .align_y(Alignment::Center),
-            organize,
-        ].spacing(8));
+            .spacing(8),
+        );
     }
     if app.libraries.is_empty() {
         list = list.push(

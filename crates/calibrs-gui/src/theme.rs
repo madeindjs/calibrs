@@ -10,6 +10,7 @@ pub const SURFACE_HOVER: Color = color!(0x2f2f37);
 pub const ACCENT: Color = color!(0x4ac694);
 pub const TEXT: Color = color!(0xe6e6e6);
 pub const MUTED: Color = color!(0x9a9aa3);
+pub const WARNING: Color = color!(0xf0a030);
 pub const DANGER: Color = color!(0xe5534b);
 
 pub fn theme() -> Theme {

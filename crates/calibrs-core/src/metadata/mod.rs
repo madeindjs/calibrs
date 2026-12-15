@@ -10,6 +10,7 @@ pub mod epub_upgrade;
 pub mod epub_write;
 pub mod filename;
 pub mod pdf;
+pub mod pdf_write;
 
 use crate::model::{BookMeta, Format};
 use crate::{Error, Result};

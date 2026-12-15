@@ -85,8 +85,15 @@ fn patch_opf(xml: &str, opf_path: &str, ext: &str, media_type: &str) -> Result<P
         }
         None => {
             let href = format!("images/{COVER_ID}.{ext}");
-            let version3 = doc.root_element().attribute("version").is_some_and(|v| v.starts_with('3'));
-            let props = if version3 { " properties=\"cover-image\"" } else { "" };
+            let version3 = doc
+                .root_element()
+                .attribute("version")
+                .is_some_and(|v| v.starts_with('3'));
+            let props = if version3 {
+                " properties=\"cover-image\""
+            } else {
+                ""
+            };
             let close = |n: roxmltree::Node, tag: &str| {
                 xml[n.range()]
                     .rfind("</")
@@ -102,7 +109,10 @@ fn patch_opf(xml: &str, opf_path: &str, ext: &str, media_type: &str) -> Result<P
             ));
             if meta_cover.is_none() {
                 let at = close(metadata, "metadata")?;
-                edits.push((at..at, format!("  <meta name=\"cover\" content=\"{COVER_ID}\"/>\n")));
+                edits.push((
+                    at..at,
+                    format!("  <meta name=\"cover\" content=\"{COVER_ID}\"/>\n"),
+                ));
             }
             (resolve(opf_path, &href), None)
         }
@@ -201,13 +211,20 @@ mod tests {
     #[test]
     fn existing_cover_is_replaced() {
         let dir = tempfile::tempdir().unwrap();
-        let path = make(dir.path(), WITH_COVER, &[("OEBPS/img/old.jpg", vec![1, 2, 3])]);
+        let path = make(
+            dir.path(),
+            WITH_COVER,
+            &[("OEBPS/img/old.jpg", vec![1, 2, 3])],
+        );
         let new = png([200, 10, 10]);
         write_epub_cover(&path, &new).unwrap();
 
         assert_eq!(epub::extract(&path).unwrap().cover, Some(new));
         let zip = zip::ZipArchive::new(std::fs::File::open(&path).unwrap()).unwrap();
-        let names: Vec<String> = zip.file_names().filter_map(|n| n.ok().map(|n| n.into_owned())).collect();
+        let names: Vec<String> = zip
+            .file_names()
+            .filter_map(|n| n.ok().map(|n| n.into_owned()))
+            .collect();
         assert!(!names.iter().any(|n| n == "OEBPS/img/old.jpg"));
         assert!(names.iter().any(|n| n == "OEBPS/img/calibrs-cover.png"));
     }

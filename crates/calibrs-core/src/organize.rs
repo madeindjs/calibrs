@@ -123,7 +123,11 @@ pub fn render(format: &str, book: &Book) -> PathBuf {
         .collect();
     let ext = book.path.extension().and_then(|e| e.to_str());
     if parts.is_empty() {
-        let stem = book.path.file_stem().and_then(|s| s.to_str()).unwrap_or("Unknown");
+        let stem = book
+            .path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("Unknown");
         parts.push(stem.to_string());
     }
     if let (Some(last), Some(ext)) = (parts.last_mut(), ext) {
@@ -256,10 +260,7 @@ mod tests {
     fn sanitizes_values_and_cannot_escape() {
         let mut b = book();
         b.title = "Who? A/B: <test>".into();
-        assert_eq!(
-            render("../{title}", &b),
-            PathBuf::from("Who A-B test.epub")
-        );
+        assert_eq!(render("../{title}", &b), PathBuf::from("Who A-B test.epub"));
     }
 
     #[test]

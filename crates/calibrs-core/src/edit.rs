@@ -2,13 +2,14 @@
 
 use crate::Result;
 use crate::db::{BookQuery, Db};
-use crate::organize;
 use crate::metadata::comic_convert::convert_cbr;
 use crate::metadata::comic_write::write_cbz_meta;
 use crate::metadata::epub_cover::write_epub_cover;
 use crate::metadata::epub_upgrade::upgrade_epub;
 use crate::metadata::epub_write::write_epub_meta;
+use crate::metadata::pdf_write::write_pdf_meta;
 use crate::model::{BookEdit, Format, Id};
+use crate::organize;
 use crate::thumbs;
 use std::path::Path;
 use std::time::UNIX_EPOCH;
@@ -23,13 +24,16 @@ pub(crate) fn file_state(path: &Path) -> Result<(i64, i64)> {
     Ok((mtime, md.len() as i64))
 }
 
-/// Save one book: EPUB and CBZ files are rewritten first, so a failing file
+/// Save one book: CBR files are converted to CBZ, EPUB and CBZ files are rewritten first, so a failing file
 /// leaves the database untouched. Other formats are only stored in the database.
 pub fn save_book(db: &Db, id: Id, edit: &BookEdit) -> Result<()> {
+    // CBR cannot be written: convert it to CBZ so the metadata lives in the file.
+    convert_book(db, id)?;
     let book = db.book(id)?;
     let rewritten = match book.format {
         Format::Epub => write_epub_meta(&book.path, edit)?,
         Format::Cbz => write_cbz_meta(&book.path, edit)?,
+        Format::Pdf => write_pdf_meta(&book.path, edit)?,
         _ => false,
     };
     if rewritten {

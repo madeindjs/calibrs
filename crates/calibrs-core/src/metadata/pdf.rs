@@ -43,7 +43,7 @@ pub fn extract(path: &Path) -> Result<Extracted> {
             .map(decode_pdf_string)
             .and_then(|s| non_empty(&s))
     };
-    let meta = BookMeta {
+    let mut meta = BookMeta {
         title: text(&info.title),
         authors: text(&info.author)
             .map(|a| a.split([',', ';', '&']).filter_map(non_empty).collect())
@@ -52,6 +52,15 @@ pub fn extract(path: &Path) -> Result<Extracted> {
         page_count: Some(pdf.pages().len() as i64),
         ..Default::default()
     };
+
+    // Fields hayro does not expose (publisher, language, dates, series).
+    if let Some(extra) = super::pdf_write::read_fields(path) {
+        meta.publisher = extra.publisher;
+        meta.language = extra.language;
+        meta.published_at = extra.published_at;
+        meta.series = extra.series;
+        meta.series_index = extra.series_index;
+    }
 
     // Rendering may panic on exotic files: never let that take the scanner down.
     let cover = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -82,7 +91,7 @@ pub fn extract(path: &Path) -> Result<Extracted> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]

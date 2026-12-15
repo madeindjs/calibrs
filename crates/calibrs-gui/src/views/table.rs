@@ -5,6 +5,7 @@
 use crate::app::{App, Message};
 use crate::table::{Column, ROW_HEIGHT, file_name, window};
 use crate::theme;
+use calibrs_core::model::Format;
 use iced::widget::{
     Space, button, checkbox, column, container, responsive, row, scrollable, text, text_input,
 };
@@ -120,11 +121,6 @@ pub fn view(app: &App) -> Element<'_, Message> {
         for book in &t.books[w.first..w.last] {
             let id = book.id;
             let form = t.form(book);
-            let epub_note = if book.format.writes_metadata() {
-                ""
-            } else {
-                "  (database only)"
-            };
             let mut line = row![].spacing(8).align_y(Alignment::Center);
             for &column in &t.visible {
                 let cell: Element<'_, Message> = match column.field() {
@@ -135,14 +131,10 @@ pub fn view(app: &App) -> Element<'_, Message> {
                         .style(theme::input)
                         .width(width(column))
                         .into(),
-                    None => container(
-                        text(format!("{}{epub_note}", file_name(book)))
-                            .size(12)
-                            .color(theme::MUTED),
-                    )
-                    .clip(true)
-                    .width(width(column))
-                    .into(),
+                    None => container(text(file_name(book)).size(12).color(theme::MUTED))
+                        .clip(true)
+                        .width(width(column))
+                        .into(),
                 };
                 line = line.push(cell);
             }
@@ -172,5 +164,25 @@ pub fn view(app: &App) -> Element<'_, Message> {
             .center(Length::Fill)
             .into();
     }
-    column![actions(app), header(app), body].spacing(8).into()
+    let cbr = app
+        .table
+        .books
+        .iter()
+        .filter(|b| b.format == Format::Cbr && app.table.is_dirty(b.id))
+        .count();
+    let mut page = column![actions(app), header(app), body].spacing(8);
+    if cbr > 0 {
+        page = page.push(
+            container(
+                text(format!(
+                    "{cbr} file{} will be migrated from CBR to CBZ to store metadata",
+                    if cbr == 1 { "" } else { "s" }
+                ))
+                .size(13)
+                .color(theme::WARNING),
+            )
+            .padding([4, 20]),
+        );
+    }
+    page.into()
 }

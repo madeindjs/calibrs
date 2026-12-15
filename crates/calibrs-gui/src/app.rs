@@ -75,6 +75,7 @@ pub enum Message {
     OpenBook(Id),
     OpenDeviceBook(PathBuf),
     RevealDeviceBook(PathBuf),
+    RemoveDeviceBook(PathBuf),
     RevealBook(Id),
     SetReadStatus(Id, ReadStatus),
     SetSeriesRead(Id, ReadStatus),
@@ -542,10 +543,10 @@ impl App {
         )
     }
 
-    /// Whether the book is an EPUB that a connected device does not have yet.
+    /// Whether the book is an EPUB or a comic that a connected device does not have yet.
     pub fn can_send(&self, book: &Book) -> bool {
         !self.devices.is_empty()
-            && book.format == Format::Epub
+            && is_sendable(book.format)
             && !self
                 .device_keys
                 .contains(&device::match_key(&book.title, &book.authors))
@@ -694,6 +695,28 @@ impl App {
                 let r = launcher::reveal(&path);
                 self.report(r);
             }
+            Message::RemoveDeviceBook(path) => {
+                // Only ever delete files that live on a connected device.
+                let mount = self
+                    .devices
+                    .iter()
+                    .map(|d| d.mount.clone())
+                    .find(|m| path.starts_with(m));
+                let Some(mount) = mount else {
+                    return Task::none();
+                };
+                match std::fs::remove_file(&path) {
+                    Ok(()) => {
+                        if let Some(books) = self.device_books.get_mut(&mount) {
+                            books.retain(|b| b.path != path);
+                        }
+                        self.status = Some("Removed from the device".to_owned());
+                        self.refresh_device_keys();
+                        self.reload();
+                    }
+                    Err(e) => self.status = Some(format!("Error: {e}")),
+                }
+            }
             Message::RevealBook(id) => {
                 if let Ok(db) = &self.db {
                     let r = db.book(id).and_then(|b| launcher::reveal(&b.path));
@@ -742,6 +765,10 @@ impl App {
                 let Some(book) = self.report(db.book(id)) else {
                     return Task::none();
                 };
+                let right_to_left = self
+                    .libraries
+                    .iter()
+                    .any(|l| l.id == book.library_id && l.kind == LibraryKind::Manga);
                 self.status = Some(format!(
                     "Sending “{}” to the {}…",
                     book.title,
@@ -750,7 +777,11 @@ impl App {
                 return Task::perform(
                     async move {
                         tokio::task::spawn_blocking(move || {
-                            device::send_epub(&book.path, &device).map_err(|e| e.to_string())
+                            match book.format {
+                                Format::Epub => device::send_epub(&book.path, &device),
+                                _ => device::send_comic(&book, &device, right_to_left),
+                            }
+                            .map_err(|e| e.to_string())
                         })
                         .await
                         .unwrap_or_else(|e| Err(e.to_string()))
@@ -1310,11 +1341,20 @@ pub fn device_card(b: &DeviceBook) -> Card {
                 "Show in folder".to_owned(),
                 Message::RevealDeviceBook(b.path.clone()),
             ),
+            (
+                "Remove from device".to_owned(),
+                Message::RemoveDeviceBook(b.path.clone()),
+            ),
         ],
     }
 }
 
 /// Library book card, tagged when the same book is already on a device.
+/// Formats that can be sent to a Kobo: EPUBs and comics are converted to KEPUB.
+fn is_sendable(format: Format) -> bool {
+    matches!(format, Format::Epub | Format::Cbz | Format::Cbr)
+}
+
 fn tagged_book_card(
     b: Book,
     propose: (bool, bool),
@@ -1322,7 +1362,7 @@ fn tagged_book_card(
     device_label: Option<&str>,
 ) -> Card {
     let on_device = device_keys.contains(&device::match_key(&b.title, &b.authors));
-    let sendable = device_label.is_some() && !on_device && b.format == Format::Epub;
+    let sendable = device_label.is_some() && !on_device && is_sendable(b.format);
     let id = b.id;
     let mut card = book_card(b, propose);
     if on_device {
@@ -1527,8 +1567,16 @@ mod tests {
         )));
         let mut cbz = epub.clone();
         cbz.format = Format::Cbz;
+        assert!(has_send(&tagged_book_card(
+            cbz.clone(),
+            (false, false),
+            &keys,
+            Some("Kobo")
+        )));
+        let mut pdf = epub.clone();
+        pdf.format = Format::Pdf;
         assert!(!has_send(&tagged_book_card(
-            cbz,
+            pdf,
             (false, false),
             &keys,
             Some("Kobo")

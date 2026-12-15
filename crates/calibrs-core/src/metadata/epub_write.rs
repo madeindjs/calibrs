@@ -372,6 +372,32 @@ pub(crate) fn rewrite_zip(
     result
 }
 
+/// Patch the OPF of an EPUB held in memory (e.g. one just generated), copying
+/// every other entry raw. Returns the archive unchanged if nothing differs.
+pub(crate) fn patch_epub_bytes(epub: &[u8], edit: &BookEdit) -> Result<Vec<u8>> {
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(epub))?;
+    let container =
+        String::from_utf8_lossy(&read_entry(&mut zip, "META-INF/container.xml")?).into_owned();
+    let opf_path = rootfile(&container)?;
+    let opf = String::from_utf8_lossy(&read_entry(&mut zip, &opf_path)?).into_owned();
+    let Some(patched) = patch_opf(&opf, edit)? else {
+        return Ok(epub.to_vec());
+    };
+    let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for i in 0..zip.len() {
+        let entry = zip.by_index_raw(i)?;
+        if entry.name().is_ok_and(|n| n == opf_path) {
+            drop(entry);
+            out.start_file(opf_path.as_str(), options)?;
+            out.write_all(patched.as_bytes())?;
+        } else {
+            out.raw_copy_file(entry)?;
+        }
+    }
+    Ok(out.finish()?.into_inner())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

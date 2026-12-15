@@ -247,6 +247,22 @@ pub struct BookEdit {
     pub published_at: Option<String>,
 }
 
+impl From<&Book> for BookEdit {
+    /// The metadata the library holds for a book.
+    fn from(b: &Book) -> Self {
+        BookEdit {
+            title: b.title.clone(),
+            authors: b.authors.clone(),
+            series: b.series_name.clone(),
+            series_index: b.series_index.or(b.volume).or(b.chapter),
+            description: b.description.clone(),
+            language: b.language.clone(),
+            publisher: b.publisher.clone(),
+            published_at: b.published_at.clone(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SortBy {
     #[default]

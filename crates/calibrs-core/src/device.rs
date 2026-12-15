@@ -5,7 +5,7 @@
 
 use crate::error::{Error, Result};
 use crate::metadata;
-use crate::model::Format;
+use crate::model::{Book, BookEdit, Format};
 use crate::thumbs;
 use rayon::prelude::*;
 use std::path::{Path, PathBuf};
@@ -191,12 +191,66 @@ pub fn send_epub(book: &Path, device: &Device) -> Result<PathBuf> {
     if Format::from_path(book) != Some(Format::Epub) {
         return Err(Error::Unsupported(book.to_owned()));
     }
+    let epub = std::fs::read(book)?;
+    write_kepub(book, &epub, device)
+}
+
+/// Send a CBZ (or CBR) comic to a device. The pages are resized for the
+/// e-reader (with `comically`), packaged as a fixed-layout EPUB that carries the
+/// library's metadata (so the book is recognised on the device), then converted
+/// to KEPUB. The library file is left untouched. `right_to_left` is for manga.
+/// Returns the path written on the device.
+pub fn send_comic(entry: &Book, device: &Device, right_to_left: bool) -> Result<PathBuf> {
+    let book = entry.path.as_path();
+    if !matches!(Format::from_path(book), Some(Format::Cbz | Format::Cbr)) {
+        return Err(Error::Unsupported(book.to_owned()));
+    }
     let invalid = |reason: String| Error::Invalid {
         path: book.to_owned(),
         reason,
     };
-    let converted =
-        kepubverto::convert(&std::fs::read(book)?).map_err(|e| invalid(e.to_string()))?;
+    let work = tempfile::tempdir()?;
+    let config = comically_core::ComicConfig {
+        device: comically_core::DevicePreset {
+            name: "Kobo Libra 2".into(),
+            dimensions: (1264, 1680),
+        },
+        right_to_left,
+        output_format: comically_core::OutputFormat::Epub,
+        ..Default::default()
+    };
+    let outcome = std::sync::Mutex::new(None);
+    comically_core::process_file(0, book.to_owned(), &config, work.path(), |event| {
+        if let comically_core::ProgressEvent::Finished { result, .. } = event {
+            *outcome.lock().unwrap() = Some(result.map(|_| ()));
+        }
+    });
+    match outcome.into_inner().unwrap() {
+        Some(Ok(())) => {}
+        Some(Err(e)) => return Err(invalid(e.to_string())),
+        None => return Err(invalid("conversion did not finish".into())),
+    }
+    let stem = book.file_stem().unwrap_or_default();
+    let epub = std::fs::read(work.path().join(stem).with_extension("epub")).or_else(|_| {
+        // `with_extension` would eat dots in the name; comically appends instead.
+        let mut name = stem.to_owned();
+        name.push(".epub");
+        std::fs::read(work.path().join(name))
+    })?;
+    let mut edit = BookEdit::from(entry);
+    edit.language.get_or_insert_with(|| "en-US".to_owned());
+    let epub = metadata::epub_write::patch_epub_bytes(&epub, &edit)?;
+    write_kepub(book, &epub, device)
+}
+
+/// Convert an EPUB to KEPUB and write it atomically into the device's
+/// `calibrs` folder, named after `book`.
+fn write_kepub(book: &Path, epub: &[u8], device: &Device) -> Result<PathBuf> {
+    let invalid = |reason: String| Error::Invalid {
+        path: book.to_owned(),
+        reason,
+    };
+    let converted = kepubverto::convert(epub).map_err(|e| invalid(e.to_string()))?;
 
     let stem = book
         .file_stem()
@@ -286,6 +340,83 @@ mod tests {
             .flatten()
             .collect();
         assert_eq!(leftovers.len(), 1);
+    }
+
+    fn device_match(m: &crate::model::BookMeta) -> String {
+        match_key(m.title.as_deref().unwrap_or_default(), &m.authors)
+    }
+
+    #[test]
+    fn send_comic_writes_a_kepub_and_keeps_the_original() {
+        let dir = tempfile::tempdir().unwrap();
+        let device = fake_kobo(dir.path());
+        let book = dir.path().join("My Comic. Vol 1.cbz");
+        let (p0, p1) = (
+            metadata::testutil::png([200, 10, 10]),
+            metadata::testutil::png([10, 10, 200]),
+        );
+        metadata::testutil::write_zip(&book, &[("001.png", &p0), ("002.png", &p1)]);
+        let before = std::fs::read(&book).unwrap();
+        let entry = Book {
+            path: book.clone(),
+            format: Format::Cbz,
+            title: "Le Titre".into(),
+            authors: vec!["Jane Doe".into()],
+            series_name: Some("Ma Série".into()),
+            series_index: Some(2.0),
+            id: 1,
+            library_id: 1,
+            series_id: None,
+            size: 0,
+            mtime: 0,
+            volume: None,
+            chapter: None,
+            description: None,
+            language: None,
+            publisher: None,
+            published_at: None,
+            page_count: None,
+            cover_path: None,
+            read_status: crate::model::ReadStatus::Unread,
+            added_at: 0,
+            meta_locked: false,
+            epub_version: None,
+        };
+
+        let sent = send_comic(&entry, &device, true).unwrap();
+        assert_eq!(
+            sent,
+            device.mount.join("calibrs/My Comic. Vol 1.kepub.epub")
+        );
+        let zip = zip::ZipArchive::new(std::fs::File::open(&sent).unwrap()).unwrap();
+        assert!(zip.file_names().flatten().any(|n| n.ends_with(".jpg")));
+        let extracted = metadata::extract(&sent).unwrap().meta;
+        assert_eq!(extracted.title.as_deref(), Some("Le Titre"));
+        assert_eq!(extracted.authors, vec!["Jane Doe".to_owned()]);
+        assert_eq!(extracted.series.as_deref(), Some("Ma Série"));
+        assert_eq!(
+            device_match(&extracted),
+            match_key("Le Titre", &["Jane Doe".to_owned()])
+        );
+        assert_eq!(std::fs::read(&book).unwrap(), before);
+        assert_eq!(
+            std::fs::read_dir(device.mount.join("calibrs"))
+                .unwrap()
+                .count(),
+            1
+        );
+        assert!(matches!(
+            send_comic(
+                &Book {
+                    path: sent.clone(),
+                    format: Format::Epub,
+                    ..entry.clone()
+                },
+                &device,
+                false
+            ),
+            Err(Error::Unsupported(_))
+        ));
     }
 
     #[test]

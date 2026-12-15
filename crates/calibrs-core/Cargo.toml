@@ -13,6 +13,8 @@ thiserror = "2"
 rusqlite = { version = "0.43", features = ["bundled", "collation"] }
 rusqlite_migration = "2.9"
 kepubverto = "0.9"
+# Not published on crates.io, only available from git.
+comically-core = { git = "https://github.com/nicoburniske/comically", package = "comically-core" }
 zip = { version = "9", default-features = false, features = ["deflate"] }
 
 roxmltree = "0.21"
@@ -30,8 +32,6 @@ serde = { version = "1", features = ["derive"] }
 toml = "1"
 tracing = "0.1"
 lopdf = { version = "0.48", default-features = false }
-
-[dev-dependencies]
 tempfile = "3"
 
 [lints]

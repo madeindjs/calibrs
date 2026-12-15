@@ -20,7 +20,8 @@ calibrs is an alternative to Calibre for managing ebook, comic and manga librari
    (e.g. encrypted PDFs).
 4. **Management only.** No built-in reader or editor; books open in external apps.
 5. **Format-agnostic.** Don't store a duplicate per format variant. Sending to a Kobo
-   converts on the fly (EPUB to KEPUB, via `kepubverto`) instead of keeping both files.
+   converts on the fly (EPUB to KEPUB via `kepubverto`; CBZ/CBR to fixed-layout EPUB via
+   `comically-core`, a git dependency, then KEPUB) instead of keeping both files.
 
 ## Layout
 

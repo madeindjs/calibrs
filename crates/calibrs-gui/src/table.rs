@@ -91,6 +91,8 @@ pub struct TableState {
     /// Edited rows only; a row whose draft equals the stored values is removed.
     pub drafts: HashMap<Id, EditForm>,
     pub saving: bool,
+    /// The open "Update for all" dialog: the column and the value typed.
+    pub fill: Option<(Column, String)>,
 }
 
 impl Default for TableState {
@@ -102,6 +104,7 @@ impl Default for TableState {
             sort: None,
             visible: Column::DEFAULT.to_vec(),
             columns_open: false,
+            fill: None,
         }
     }
 }
@@ -258,6 +261,31 @@ impl TableState {
 
     pub fn edit(&mut self, id: Id, field: EditField, value: String) {
         self.update_draft(id, |f| *f.field_mut(field) = value);
+    }
+
+    /// Open the "Update for all" dialog of an editable column, starting from
+    /// the value of the first row.
+    pub fn open_fill(&mut self, column: Column) {
+        let Some(field) = column.field() else { return };
+        let value = self
+            .books
+            .first()
+            .map(|b| self.form(b).field(field).to_owned())
+            .unwrap_or_default();
+        self.fill = Some((column, value));
+    }
+
+    /// Set the value typed in the "Update for all" dialog on every row, as
+    /// pending edits.
+    pub fn apply_fill(&mut self) {
+        let Some((column, value)) = self.fill.take() else {
+            return;
+        };
+        let Some(field) = column.field() else { return };
+        let ids: Vec<Id> = self.books.iter().map(|b| b.id).collect();
+        for id in ids {
+            self.edit(id, field, value.clone());
+        }
     }
 
     pub fn discard(&mut self) {
@@ -439,6 +467,30 @@ mod tests {
         // stored value caught up with the draft (e.g. after a save + reload)
         t.set_books(vec![book(1, "X")]);
         assert_eq!(t.dirty_count(), 0);
+    }
+
+    #[test]
+    fn update_for_all_sets_the_value_on_every_row() {
+        let mut t = state();
+        t.edit(2, EditField::Series, "Draft".into());
+        t.open_fill(Column::Series);
+        assert_eq!(t.fill, Some((Column::Series, String::new())));
+        t.fill.as_mut().unwrap().1 = "Saga".into();
+        t.apply_fill();
+        assert_eq!(t.fill, None);
+        assert_eq!(t.dirty_count(), 3);
+        assert!(t.books.iter().all(|b| t.form(b).series == "Saga"));
+
+        // the dialog starts from the first row, and rows already holding the
+        // value stay clean
+        t.discard();
+        t.open_fill(Column::Authors);
+        assert_eq!(t.fill, Some((Column::Authors, "Old Author".into())));
+        t.apply_fill();
+        assert_eq!(t.dirty_count(), 0);
+
+        t.open_fill(Column::File);
+        assert_eq!(t.fill, None, "the file name is not editable");
     }
 
     #[test]

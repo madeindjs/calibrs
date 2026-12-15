@@ -33,6 +33,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let body = column![toolbar::view(app), transition(app, content)].height(Length::Fill);
     let body: Element<'_, Message> = match &app.send_dialog {
         Some(dialog) => send_dialog::overlay(dialog, body.into()),
+        None if matches!(app.route, Route::Table(_)) => table::fill_overlay(app, body.into()),
         None => body.into(),
     };
     match &app.status {

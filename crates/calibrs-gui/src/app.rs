@@ -133,6 +133,11 @@ pub enum Message {
     TableSort(crate::table::Column),
     TableToggleColumn(crate::table::Column),
     TableColumnsMenu(bool),
+    /// Right click > "Update for all" on a column header.
+    TableFillOpen(crate::table::Column),
+    TableFillInput(String),
+    TableFillApply,
+    TableFillCancel,
     TableDiscard,
     TableSave,
     TableSaved(Vec<(Id, Result<(), String>)>),
@@ -755,7 +760,8 @@ impl App {
                 }
                 Route::Settings => {}
                 Route::Device(mount) => {
-                    self.cards = device_cards(self.device_books.get(mount), &self.search, self.config.sort)
+                    self.cards =
+                        device_cards(self.device_books.get(mount), &self.search, self.config.sort)
                 }
             }
             Ok(())
@@ -780,6 +786,7 @@ impl App {
         self.menu_open = false;
         self.edit = None;
         self.confirm_remove = None;
+        self.table.fill = None;
         self.scroll_y = 0.0;
         self.reload();
         let scroll = operation::scroll_to(views::grid::GRID_ID, AbsoluteOffset { x: 0.0, y: 0.0 });
@@ -1285,6 +1292,18 @@ impl App {
                 self.config.table_columns = self.table.visible_keys();
                 self.save_config();
             }
+            Message::TableFillOpen(column) => {
+                self.table.open_fill(column);
+                let id = views::table::FILL_INPUT_ID;
+                return operation::focus(id).chain(operation::select_all(id));
+            }
+            Message::TableFillInput(value) => {
+                if let Some((_, v)) = &mut self.table.fill {
+                    *v = value;
+                }
+            }
+            Message::TableFillApply => self.table.apply_fill(),
+            Message::TableFillCancel => self.table.fill = None,
             Message::TableDiscard => self.table.discard(),
             Message::TableSave => {
                 if self.table.saving {
@@ -2188,7 +2207,10 @@ mod tests {
 
     #[test]
     fn table_scope_follows_the_breadcrumb() {
-        assert_eq!(TableScope::of(&Route::SeriesDetail(7)), TableScope::Series(7));
+        assert_eq!(
+            TableScope::of(&Route::SeriesDetail(7)),
+            TableScope::Series(7)
+        );
         assert_eq!(TableScope::Series(7).route(), Route::SeriesDetail(7));
         let kind = TableScope::Kind(LibraryKind::Manga);
         assert_eq!(TableScope::of(&Route::Table(kind)), kind);

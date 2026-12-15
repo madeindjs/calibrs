@@ -7,12 +7,14 @@ use crate::table::{Column, ROW_HEIGHT, file_name, window};
 use crate::theme;
 use calibrs_core::model::Format;
 use iced::widget::{
-    Space, button, checkbox, column, container, responsive, row, scrollable, text, text_input,
+    Space, button, checkbox, column, container, mouse_area, opaque, responsive, row, scrollable,
+    stack, text, text_input,
 };
 use iced::{Alignment, Element, Length};
-use iced_aw::DropDown;
+use iced_aw::{ContextMenu, DropDown};
 
 pub const TABLE_ID: &str = "metadata-table";
+pub const FILL_INPUT_ID: &str = "table-fill-input";
 const INDEX_W: f32 = 64.0;
 
 fn width(column: Column) -> Length {
@@ -47,11 +49,92 @@ fn header<'a>(app: &'a App) -> Element<'a, Message> {
         .width(width(column))
         .style(theme::card)
     };
+    let cell = |column: Column| -> Element<'a, Message> {
+        if column.field().is_none() {
+            return label(column).into();
+        }
+        ContextMenu::new(label(column), move || header_menu(column))
+            .style(theme::context_menu_backdrop)
+            .into()
+    };
     let mut line = row![].spacing(8).align_y(Alignment::Center);
     for &column in &app.table.visible {
-        line = line.push(label(column));
+        line = line.push(cell(column));
     }
     container(line).padding([4, 20]).into()
+}
+
+/// The actions shown by a right click on a column header.
+fn header_menu<'a>(column: Column) -> Element<'a, Message> {
+    container(
+        button(text("Update for all…").size(13))
+            .on_press(Message::TableFillOpen(column))
+            .width(Length::Fill)
+            .padding([7, 12])
+            .style(theme::menu_item),
+    )
+    .padding(4)
+    .width(200)
+    .style(theme::menu)
+    .into()
+}
+
+/// Draw the "Update for all" dialog over `content`; clicking outside of it
+/// cancels.
+pub fn fill_overlay<'a>(app: &'a App, content: Element<'a, Message>) -> Element<'a, Message> {
+    let Some((column, value)) = &app.table.fill else {
+        return content;
+    };
+    let count = app.table.books.len();
+    let shade = mouse_area(
+        container(Space::new())
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(theme::fade(0.7)),
+    )
+    .on_press(Message::TableFillCancel);
+    let panel = column![
+        column![
+            text(format!("Update {} for all", column.label().to_lowercase())).size(20),
+            text(format!(
+                "The value is set on the {count} row{} of the table. Nothing is written \
+                 until you save.",
+                if count == 1 { "" } else { "s" }
+            ))
+            .size(12)
+            .color(theme::MUTED),
+        ]
+        .spacing(4),
+        text_input(column.label(), value)
+            .id(FILL_INPUT_ID)
+            .on_input(Message::TableFillInput)
+            .on_submit(Message::TableFillApply)
+            .padding(8)
+            .style(theme::input),
+        row![
+            Space::new().width(Length::Fill),
+            button(text("Cancel"))
+                .on_press(Message::TableFillCancel)
+                .padding([8, 16])
+                .style(theme::secondary),
+            button(text("Apply"))
+                .on_press(Message::TableFillApply)
+                .padding([8, 22])
+                .style(theme::primary),
+        ]
+        .spacing(10),
+    ]
+    .spacing(18)
+    .width(460);
+    stack![
+        content,
+        opaque(shade),
+        container(opaque(
+            container(panel).padding(24).style(theme::details_card)
+        ))
+        .center(Length::Fill),
+    ]
+    .into()
 }
 
 /// The "Columns (n)" button with its dropdown of checkboxes.

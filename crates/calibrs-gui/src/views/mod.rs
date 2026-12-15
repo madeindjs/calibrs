@@ -84,23 +84,39 @@ fn main_content(app: &App) -> Element<'_, Message> {
     match &app.route {
         Route::Device(_) if app.cards.is_empty() => device_empty_state(app),
         _ if app.cards.is_empty() && (app.searching() || app.route.is_grid()) => empty_state(app),
-        _ if app.searching() => grid::view(
-            &app.cards,
-            app.config.card_width,
-            app.scroll_y,
-            app.anim_elapsed,
+        _ if app.searching() => hover_backdrop(
+            app,
+            grid::view(
+                &app.cards,
+                app.config.card_width,
+                app.scroll_y,
+                app.anim_elapsed,
+            ),
         ),
-        Route::Home | Route::Kind(_) | Route::Device(_) => grid::view(
-            &app.cards,
-            app.config.card_width,
-            app.scroll_y,
-            app.anim_elapsed,
+        Route::Home | Route::Kind(_) | Route::Device(_) => hover_backdrop(
+            app,
+            grid::view(
+                &app.cards,
+                app.config.card_width,
+                app.scroll_y,
+                app.anim_elapsed,
+            ),
         ),
         Route::Table(_) => table::view(app),
-        Route::SeriesDetail(_) => series_detail::view(app),
+        Route::SeriesDetail(_) => hover_backdrop(app, series_detail::view(app)),
         Route::BookDetail(_) => book_detail::view(app),
         Route::Settings => settings::view(app),
     }
+}
+
+/// Pages of the hovered book drifting behind a screen of cards.
+fn hover_backdrop<'a>(app: &'a App, content: Element<'a, Message>) -> Element<'a, Message> {
+    let pages = app
+        .hover_backdrop
+        .as_deref()
+        .map_or(&[][..], |p| app.backdrop_pages(p));
+    let visible = app.hovered.is_some() && app.hovered == app.hover_backdrop;
+    stack![backdrop::backdrop(pages).visible(visible), content].into()
 }
 
 fn device_empty_state(app: &App) -> Element<'_, Message> {

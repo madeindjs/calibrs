@@ -6,7 +6,8 @@ use crate::theme;
 use crate::views::book_fx::book;
 use crate::views::fan::{Layer, fan};
 use iced::widget::{
-    Space, button, column, container, hover, image, responsive, row, scrollable, stack, text,
+    Space, button, column, container, hover, image, mouse_area, responsive, row, scrollable,
+    stack, text,
 };
 use iced::{Alignment, Element, Length, Padding, Size, Vector};
 use iced_aw::ContextMenu;
@@ -99,6 +100,8 @@ pub struct Card {
     pub on_open: Option<Message>,
     /// Set for piles (series, library types, devices): the covers shown behind the main one.
     pub pile: Option<Vec<PathBuf>>,
+    /// Book file whose pages are shown behind the grid while the card is hovered.
+    pub pages: Option<PathBuf>,
     /// Context menu entries shown on right click: (label, action).
     pub menu: Vec<(String, Message)>,
 }
@@ -364,12 +367,20 @@ pub fn card_view<'a>(card: &'a Card, width: f32, time: f32) -> Element<'a, Messa
     .on_press(card.on_press.clone())
     .padding(CARD_PADDING)
     .style(theme::card);
-    if card.menu.is_empty() {
-        return card_button.into();
+    let card_view: Element<'a, Message> = if card.menu.is_empty() {
+        card_button.into()
+    } else {
+        ContextMenu::new(card_button, move || context_menu(&card.menu))
+            .style(theme::context_menu_backdrop)
+            .into()
+    };
+    match &card.pages {
+        Some(path) => mouse_area(card_view)
+            .on_enter(Message::HoverBook(path.clone()))
+            .on_exit(Message::UnhoverBook(path.clone()))
+            .into(),
+        None => card_view,
     }
-    ContextMenu::new(card_button, move || context_menu(&card.menu))
-        .style(theme::context_menu_backdrop)
-        .into()
 }
 
 /// The floating list of actions shown by a right click on a card.

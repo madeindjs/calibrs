@@ -194,12 +194,8 @@ pub fn view(app: &App) -> Element<'_, Message> {
         Some(form) => edit_form(form, book),
         None => details(app, book),
     };
-    let pages = match &app.backdrop {
-        Some((id, pages)) if *id == book.id => pages.as_slice(),
-        _ => &[],
-    };
     stack![
-        backdrop(pages),
+        backdrop(app.backdrop_pages(&book.path)),
         scrollable(
             row![
                 column![cover, Space::new()].spacing(0),

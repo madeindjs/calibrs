@@ -4,7 +4,7 @@
 
 use crate::theme;
 use iced::advanced::Renderer as _;
-use iced::advanced::image::{Handle, Image, Renderer as _};
+use iced::advanced::image::{self, Handle, Image, Renderer as _};
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer::{self, Quad};
 use iced::advanced::widget::{Tree, tree};
@@ -19,8 +19,8 @@ use std::time::Instant;
 const SPEED: f32 = 24.0;
 /// Opacity of the veil drawn over the pages (the details sit in a card).
 const VEIL: f32 = 0.7;
-/// Seconds for the pages to fade in once loaded.
-const FADE_IN: f32 = 1.2;
+/// Seconds for the pages to fade in or out.
+const FADE: f32 = 0.6;
 
 /// A page to draw, with its size in pixels.
 #[derive(Debug, Clone)]
@@ -31,17 +31,34 @@ pub struct Page {
 
 pub struct Backdrop<'a> {
     pages: &'a [Page],
+    visible: bool,
 }
 
 pub fn backdrop(pages: &[Page]) -> Backdrop<'_> {
-    Backdrop { pages }
+    Backdrop {
+        pages,
+        visible: true,
+    }
+}
+
+impl Backdrop<'_> {
+    /// Fade the pages out (they are kept so the fade can be drawn).
+    pub fn visible(mut self, visible: bool) -> Self {
+        self.visible = visible;
+        self
+    }
 }
 
 #[derive(Default)]
 struct State {
+    /// First page of the book being shown: another book restarts the animation.
+    shown: Option<image::Id>,
     start: Option<Instant>,
+    last_frame: Option<Instant>,
     /// Seconds since the pages appeared.
     elapsed: f32,
+    /// 0 (hidden) to 1 (shown), eased when drawn.
+    opacity: f32,
 }
 
 impl<Message> Widget<Message, Theme, Renderer> for Backdrop<'_> {
@@ -72,19 +89,34 @@ impl<Message> Widget<Message, Theme, Renderer> for Backdrop<'_> {
         shell: &mut Shell<'_, Message>,
         _: &Rectangle,
     ) {
-        if self.pages.is_empty() {
+        let state = tree.state.downcast_mut::<State>();
+        let shown = self.pages.first().map(|p| p.handle.id());
+        if shown != state.shown {
+            *state = State {
+                shown,
+                ..State::default()
+            };
+        }
+        let target = if self.visible && shown.is_some() { 1.0 } else { 0.0 };
+        if state.opacity == 0.0 && target == 0.0 {
+            state.last_frame = None;
             return;
         }
-        let state = tree.state.downcast_mut::<State>();
-        match event {
-            Event::Window(window::Event::RedrawRequested(now)) => {
-                let start = *state.start.get_or_insert(*now);
-                state.elapsed = now.saturating_duration_since(start).as_secs_f32();
-                shell.request_redraw();
-            }
-            _ if state.start.is_none() => shell.request_redraw(),
-            _ => {}
+        if let Event::Window(window::Event::RedrawRequested(now)) = event {
+            let start = *state.start.get_or_insert(*now);
+            state.elapsed = now.saturating_duration_since(start).as_secs_f32();
+            let dt = state
+                .last_frame
+                .map_or(0.0, |p| now.saturating_duration_since(p).as_secs_f32());
+            state.last_frame = Some(*now);
+            let step = dt / FADE;
+            state.opacity = if target > state.opacity {
+                (state.opacity + step).min(target)
+            } else {
+                (state.opacity - step).max(target)
+            };
         }
+        shell.request_redraw();
     }
 
     fn draw(
@@ -97,16 +129,15 @@ impl<Message> Widget<Message, Theme, Renderer> for Backdrop<'_> {
         _: mouse::Cursor,
         viewport: &Rectangle,
     ) {
-        if self.pages.is_empty() {
+        let state = tree.state.downcast_ref::<State>();
+        if self.pages.is_empty() || state.opacity <= 0.0 {
             return;
         }
-        let state = tree.state.downcast_ref::<State>();
         let b = layout.bounds();
         let Some(clip) = b.intersection(viewport) else {
             return;
         };
-        let fade = (state.elapsed / FADE_IN).min(1.0);
-        let fade = 1.0 - (1.0 - fade).powi(3);
+        let fade = 1.0 - (1.0 - state.opacity).powi(3);
 
         renderer.with_layer(clip, |renderer| {
             // Pages fill the width and follow each other, looping at the end.
@@ -140,7 +171,10 @@ impl<Message> Widget<Message, Theme, Renderer> for Backdrop<'_> {
                     bounds: b,
                     ..Quad::default()
                 },
-                Color { a: VEIL, ..theme::BG },
+                Color {
+                    a: VEIL * fade,
+                    ..theme::BG
+                },
             );
             // Blend into the toolbar at the top.
             renderer.fill_quad(
@@ -150,7 +184,7 @@ impl<Message> Widget<Message, Theme, Renderer> for Backdrop<'_> {
                 },
                 Background::Gradient(
                     Linear::new(std::f32::consts::PI)
-                        .add_stop(0.0, theme::BG)
+                        .add_stop(0.0, Color { a: fade, ..theme::BG })
                         .add_stop(1.0, Color { a: 0.0, ..theme::BG })
                         .into(),
                 ),

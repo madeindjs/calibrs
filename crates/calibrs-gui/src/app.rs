@@ -151,7 +151,11 @@ pub enum Message {
     DevicesChanged(Vec<Device>),
     DeviceBooksLoaded(PathBuf, Vec<DeviceBook>),
 
-    BackdropLoaded(Id, Vec<Page>),
+    HoverBook(PathBuf),
+    /// The cursor left the card of this book.
+    UnhoverBook(PathBuf),
+    HoverSettled(u64),
+    BackdropLoaded(PathBuf, Vec<Page>),
 
     DismissStatus,
 }
@@ -284,8 +288,14 @@ pub struct App {
     pub series: Option<Series>,
     pub series_books: Vec<Card>,
     pub book: Option<Book>,
-    /// Blurred pages of the book shown in the detail page backdrop.
-    pub backdrop: Option<(Id, Vec<Page>)>,
+    /// Blurred pages of the last books shown as a backdrop, most recent last.
+    backdrops: Vec<(PathBuf, Vec<Page>)>,
+    loading_backdrops: HashSet<PathBuf>,
+    /// File of the book card under the cursor.
+    pub hovered: Option<PathBuf>,
+    hover_generation: u64,
+    /// File of the book whose pages are behind the grid (kept while they fade out).
+    pub hover_backdrop: Option<PathBuf>,
     pub edit: Option<EditForm>,
     pub table: TableState,
 
@@ -337,7 +347,11 @@ impl App {
             series: None,
             series_books: Vec::new(),
             book: None,
-            backdrop: None,
+            backdrops: Vec::new(),
+            loading_backdrops: HashSet::new(),
+            hovered: None,
+            hover_generation: 0,
+            hover_backdrop: None,
             edit: None,
             table: TableState::default(),
             new_library: NewLibrary::default(),
@@ -572,7 +586,9 @@ impl App {
                     let mut cards = Vec::new();
                     for s in db.series_list(scope, None, self.config.sort)? {
                         let covers = db.series_covers(s.id, 3)?;
+                        let first = db.series_first_book(s.id)?;
                         let mut card = series_card(s, propose);
+                        card.pages = first;
                         card.cover = covers.first().cloned().or(card.cover);
                         card.pile = Some(covers.into_iter().skip(1).collect());
                         cards.push(card);
@@ -653,15 +669,36 @@ impl App {
         {
             self.cards.clear();
         }
+        self.hovered = None;
+        self.hover_backdrop = None;
         match (&self.route, &self.book) {
-            (Route::BookDetail(id), Some(book))
-                if book.id == *id && self.backdrop.as_ref().is_none_or(|(b, _)| b != id) =>
-            {
-                self.backdrop = None;
-                Task::batch([scroll, load_backdrop(book.id, book.path.clone())])
+            (Route::BookDetail(id), Some(book)) if book.id == *id => {
+                let path = book.path.clone();
+                Task::batch([scroll, self.request_backdrop(path)])
             }
             _ => scroll,
         }
+    }
+
+    /// Pages of `path` shown as a backdrop, empty until they are loaded.
+    pub fn backdrop_pages(&self, path: &std::path::Path) -> &[Page] {
+        self.backdrops
+            .iter()
+            .find(|(p, _)| p == path)
+            .map_or(&[], |(_, pages)| pages.as_slice())
+    }
+
+    /// Load the backdrop of a book unless it is cached (then mark it as recently used).
+    fn request_backdrop(&mut self, path: PathBuf) -> Task<Message> {
+        if let Some(i) = self.backdrops.iter().position(|(p, _)| *p == path) {
+            let entry = self.backdrops.remove(i);
+            self.backdrops.push(entry);
+            return Task::none();
+        }
+        if !self.loading_backdrops.insert(path.clone()) {
+            return Task::none();
+        }
+        load_backdrop(path)
     }
 
     /// Read the books of a device in the background.
@@ -1298,9 +1335,40 @@ impl App {
                     self.reload();
                 }
             }
-            Message::BackdropLoaded(id, pages) => {
-                if self.route == Route::BookDetail(id) {
-                    self.backdrop = Some((id, pages));
+            Message::HoverBook(path) => {
+                self.hovered = Some(path);
+                self.hover_generation += 1;
+                // Wait for the cursor to rest: sweeping over the grid loads nothing.
+                let generation = self.hover_generation;
+                return Task::perform(tokio::time::sleep(HOVER_DELAY), move |_| {
+                    Message::HoverSettled(generation)
+                });
+            }
+            // Entering the next card may be reported before leaving this one.
+            Message::UnhoverBook(path) => {
+                if self.hovered.as_ref() == Some(&path) {
+                    self.hovered = None;
+                }
+            }
+            Message::HoverSettled(generation) => {
+                if let (true, Some(path)) =
+                    (generation == self.hover_generation, self.hovered.clone())
+                {
+                    let task = self.request_backdrop(path.clone());
+                    if self.loading_backdrops.contains(&path) {
+                        return task;
+                    }
+                    self.hover_backdrop = Some(path);
+                }
+            }
+            Message::BackdropLoaded(path, pages) => {
+                self.loading_backdrops.remove(&path);
+                if self.backdrops.len() >= BACKDROP_CACHE {
+                    self.backdrops.remove(0);
+                }
+                self.backdrops.push((path.clone(), pages));
+                if self.hovered.as_ref() == Some(&path) {
+                    self.hover_backdrop = Some(path);
                 }
             }
             Message::DismissStatus => self.status = None,
@@ -1325,11 +1393,16 @@ impl App {
     }
 }
 
-/// Number of pages shown behind the book detail page.
-const BACKDROP_PAGES: usize = 12;
+/// Number of pages shown behind a book (they drift slowly: a few minutes' worth).
+const BACKDROP_PAGES: usize = 6;
+/// Books whose backdrop is kept in memory.
+const BACKDROP_CACHE: usize = 8;
+/// How long the cursor rests on a card before its pages are shown behind the grid.
+const HOVER_DELAY: Duration = Duration::from_millis(200);
 
 /// Read and blur a few pages of a book in the background.
-fn load_backdrop(id: Id, path: PathBuf) -> Task<Message> {
+fn load_backdrop(path: PathBuf) -> Task<Message> {
+    let key = path.clone();
     Task::perform(
         async move {
             tokio::task::spawn_blocking(move || {
@@ -1349,7 +1422,7 @@ fn load_backdrop(id: Id, path: PathBuf) -> Task<Message> {
                     handle: iced::widget::image::Handle::from_rgba(p.width, p.height, p.rgba),
                 })
                 .collect();
-            Message::BackdropLoaded(id, pages)
+            Message::BackdropLoaded(key, pages)
         },
     )
 }
@@ -1452,6 +1525,7 @@ pub fn series_card(s: Series, (propose_epub3, propose_cbz): (bool, bool)) -> Car
         on_press: Message::Navigate(Route::SeriesDetail(s.id)),
         on_open: None,
         pile: Some(Vec::new()),
+        pages: None,
         menu,
     }
 }
@@ -1470,6 +1544,7 @@ fn kind_pile(kind: LibraryKind, count: i64, covers: Vec<PathBuf>) -> Card {
         on_press: Message::Navigate(Route::Kind(kind)),
         on_open: None,
         pile: Some(covers.into_iter().skip(1).collect()),
+        pages: None,
         menu: Vec::new(),
     }
 }
@@ -1488,6 +1563,7 @@ fn device_pile(dev: &Device, count: Option<usize>) -> Card {
         on_press: Message::Navigate(Route::Device(dev.mount.clone())),
         on_open: None,
         pile: Some(Vec::new()),
+        pages: None,
         menu: Vec::new(),
     }
 }
@@ -1536,6 +1612,7 @@ pub fn device_card(b: &DeviceBook) -> Card {
         on_press: Message::OpenDeviceBook(b.path.clone()),
         on_open: Some(Message::OpenDeviceBook(b.path.clone())),
         pile: None,
+        pages: Some(b.path.clone()),
         menu: vec![
             (
                 "▶  Read".to_owned(),
@@ -1642,6 +1719,7 @@ pub fn book_card(b: Book, (propose_epub3, propose_cbz): (bool, bool)) -> Card {
         on_press: Message::Navigate(Route::BookDetail(b.id)),
         on_open: Some(Message::OpenBook(b.id)),
         pile: None,
+        pages: Some(b.path),
         menu,
     }
 }

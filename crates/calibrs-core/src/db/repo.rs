@@ -562,6 +562,18 @@ impl Db {
             .collect())
     }
 
+    /// File of the first volume of a series, in reading order.
+    pub fn series_first_book(&self, series_id: Id) -> Result<Option<PathBuf>> {
+        let sql = format!(
+            "SELECT b.path FROM books b WHERE b.series_id = ?1 ORDER BY {SERIES_ORDER} LIMIT 1"
+        );
+        Ok(self
+            .conn
+            .query_row(&sql, params![series_id], |r| r.get::<_, String>(0))
+            .optional()?
+            .map(PathBuf::from))
+    }
+
     /// Totals across all libraries: (series, books, authors).
     pub fn totals(&self) -> Result<(i64, i64, i64)> {
         Ok(self.conn.query_row(
@@ -809,6 +821,12 @@ mod tests {
         assert_eq!(
             covers,
             ["/t1.jpg", "/s1.jpg", "/alone.jpg"].map(PathBuf::from)
+        );
+        let series = db.series_list(Scope::All, None, SortBy::Title).unwrap();
+        let s = series.iter().find(|s| s.name == "S").unwrap();
+        assert_eq!(
+            db.series_first_book(s.id).unwrap(),
+            Some(PathBuf::from("/s1.epub"))
         );
     }
 

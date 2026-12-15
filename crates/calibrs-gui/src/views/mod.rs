@@ -83,7 +83,8 @@ fn main_content(app: &App) -> Element<'_, Message> {
 }
 
 fn device_empty_state(app: &App) -> Element<'_, Message> {
-    let title = if app.device_books.is_none() {
+    let loaded = matches!(&app.route, Route::Device(m) if app.device_books.contains_key(m));
+    let title = if !loaded {
         "Reading the device…"
     } else if !app.search.trim().is_empty() {
         "Nothing matches your search"

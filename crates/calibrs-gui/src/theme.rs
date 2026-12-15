@@ -75,6 +75,31 @@ pub fn badge(_: &Theme) -> container::Style {
     }
 }
 
+/// Tag shown on books that are already on a connected device.
+pub fn on_device(_: &Theme) -> container::Style {
+    container::Style {
+        background: Some(color!(0x2fc36b).into()),
+        border: Border {
+            radius: 10.0.into(),
+            ..Default::default()
+        },
+        text_color: Some(color!(0x04200f)),
+        ..Default::default()
+    }
+}
+
+/// Small e-reader outline drawn next to the "on <device>" label.
+pub fn device_icon(_: &Theme) -> container::Style {
+    container::Style {
+        border: Border {
+            color: color!(0x04200f),
+            width: 1.5,
+            radius: 2.0.into(),
+        },
+        ..Default::default()
+    }
+}
+
 pub fn pill(_: &Theme) -> container::Style {
     container::Style {
         background: Some(color!(0xe0a030).into()),

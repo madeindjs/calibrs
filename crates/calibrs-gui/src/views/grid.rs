@@ -28,6 +28,8 @@ pub struct Card {
     pub badge: Option<String>,
     /// Small call-to-action pill in the bottom-right corner (e.g. "epub v2").
     pub pill: Option<String>,
+    /// Name of a device that already holds this book (tag in the bottom-left corner).
+    pub on_device: Option<String>,
     /// Fraction read (series) — drawn as a bar under the cover.
     pub progress: Option<f32>,
     pub read: bool,
@@ -107,6 +109,27 @@ fn cover<'a>(card: &'a Card, width: f32) -> Element<'a, Message> {
         );
     }
     layers = layers.push(top);
+    if let Some(device) = &card.on_device {
+        layers = layers.push(column![
+            Space::new().height(Length::Fill),
+            row![
+                container(
+                    row![
+                        container(Space::new())
+                            .width(8)
+                            .height(11)
+                            .style(theme::device_icon),
+                        text(format!("on {device}")).size(11),
+                    ]
+                    .spacing(5)
+                    .align_y(Alignment::Center),
+                )
+                .padding([2, 8])
+                .style(theme::on_device),
+            ]
+            .padding(6),
+        ]);
+    }
     if let Some(pill) = &card.pill {
         layers = layers.push(column![
             Space::new().height(Length::Fill),

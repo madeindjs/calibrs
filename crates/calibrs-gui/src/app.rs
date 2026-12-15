@@ -266,8 +266,11 @@ pub struct App {
     pub upgrading: bool,
     /// E-readers currently connected over USB.
     pub devices: Vec<Device>,
-    /// Books of the device shown by `Route::Device`; `None` while loading.
-    pub device_books: Option<Vec<DeviceBook>>,
+    /// Books stored on each connected device, by mount point (absent while loading).
+    pub device_books: HashMap<PathBuf, Vec<DeviceBook>>,
+    /// `device::match_key` of every book on a connected device.
+    device_keys: HashSet<String>,
+    loading_devices: HashSet<PathBuf>,
 }
 
 impl App {
@@ -314,7 +317,9 @@ impl App {
             status: None,
             upgrading: false,
             devices: Vec::new(),
-            device_books: None,
+            device_books: HashMap::new(),
+            device_keys: HashSet::new(),
+            loading_devices: HashSet::new(),
         };
         app.table.set_visible_from_keys(&app.config.table_columns);
         app.reload_libraries();
@@ -432,6 +437,8 @@ impl App {
             .filter_map(|k| Some((*k, db.book_count(Scope::Kind(*k)).ok()?)))
             .collect();
         let search = Some(self.search.trim().to_owned()).filter(|s| !s.is_empty());
+        let device_keys = self.device_keys.clone();
+        let device_label = self.devices.first().map(|d| d.kind.label().to_owned());
         let result: calibrs_core::Result<()> = (|| {
             match &self.route {
                 Route::Series(scope) => {
@@ -452,7 +459,9 @@ impl App {
                     self.cards = db
                         .books(&q)?
                         .into_iter()
-                        .map(|b| book_card(b, propose))
+                        .map(|b| {
+                            tagged_book_card(b, propose, &device_keys, device_label.as_deref())
+                        })
                         .collect();
                 }
                 Route::Authors(scope) => self.authors = db.authors(*scope)?,
@@ -465,7 +474,9 @@ impl App {
                     self.series_books = db
                         .books(&q)?
                         .into_iter()
-                        .map(|b| book_card(b, propose))
+                        .map(|b| {
+                            tagged_book_card(b, propose, &device_keys, device_label.as_deref())
+                        })
                         .collect();
                 }
                 Route::BookDetail(id) => self.book = Some(db.book(*id)?),
@@ -479,8 +490,8 @@ impl App {
                     self.table.set_books(db.books(&q)?);
                 }
                 Route::Settings => {}
-                Route::Device(_) => {
-                    self.cards = device_cards(self.device_books.as_deref(), &self.search, self.sort)
+                Route::Device(mount) => {
+                    self.cards = device_cards(self.device_books.get(mount), &self.search, self.sort)
                 }
             }
             Ok(())
@@ -505,25 +516,37 @@ impl App {
         let scroll = operation::scroll_to(views::grid::GRID_ID, AbsoluteOffset { x: 0.0, y: 0.0 });
         match &self.route {
             Route::Device(mount) => {
-                self.device_books = None;
-                self.cards.clear();
-                let mount = mount.clone();
-                let covers = self.paths.covers.clone();
-                let task = Task::perform(
-                    async move {
-                        let path = mount.clone();
-                        let books =
-                            tokio::task::spawn_blocking(move || device::list_books(&path, &covers))
-                                .await
-                                .unwrap_or_default();
-                        (mount, books)
-                    },
-                    |(mount, books)| Message::DeviceBooksLoaded(mount, books),
-                );
-                Task::batch([scroll, task])
+                if !self.device_books.contains_key(mount) {
+                    self.cards.clear();
+                }
+                scroll
             }
             _ => scroll,
         }
+    }
+
+    /// Read the books of a device in the background.
+    fn load_device(&self, mount: PathBuf) -> Task<Message> {
+        let covers = self.paths.covers.clone();
+        Task::perform(
+            async move {
+                let path = mount.clone();
+                let books = tokio::task::spawn_blocking(move || device::list_books(&path, &covers))
+                    .await
+                    .unwrap_or_default();
+                (mount, books)
+            },
+            |(mount, books)| Message::DeviceBooksLoaded(mount, books),
+        )
+    }
+
+    fn refresh_device_keys(&mut self) {
+        self.device_keys = self
+            .device_books
+            .values()
+            .flatten()
+            .map(|b| device::match_key(&b.title, &b.authors))
+            .collect();
     }
 
     fn save_config(&mut self) {
@@ -1046,16 +1069,34 @@ impl App {
             }
             Message::DevicesChanged(devices) => {
                 self.devices = devices;
+                let before = self.device_books.len();
+                let connected: Vec<PathBuf> =
+                    self.devices.iter().map(|d| d.mount.clone()).collect();
+                self.device_books.retain(|m, _| connected.contains(m));
+                let mut tasks = Vec::new();
+                for m in connected {
+                    if !self.device_books.contains_key(&m) && self.loading_devices.insert(m.clone())
+                    {
+                        tasks.push(self.load_device(m));
+                    }
+                }
+                if self.device_books.len() != before {
+                    self.refresh_device_keys();
+                    self.reload();
+                }
                 // The device being browsed was unplugged.
                 if let Route::Device(mount) = &self.route
                     && !self.devices.iter().any(|d| &d.mount == mount)
                 {
-                    return self.navigate(Route::Series(Scope::All));
+                    tasks.push(self.navigate(Route::Series(Scope::All)));
                 }
+                return Task::batch(tasks);
             }
             Message::DeviceBooksLoaded(mount, books) => {
-                if self.route == Route::Device(mount) {
-                    self.device_books = Some(books);
+                self.loading_devices.remove(&mount);
+                if self.devices.iter().any(|d| d.mount == mount) {
+                    self.device_books.insert(mount, books);
+                    self.refresh_device_keys();
                     self.reload();
                 }
             }
@@ -1165,6 +1206,7 @@ pub fn series_card(s: Series, (propose_epub3, propose_cbz): (bool, bool)) -> Car
         menu.push(("Convert to CBZ".to_owned(), Message::ConvertSeries(s.id)));
     }
     Card {
+        on_device: None,
         progress: (s.book_count > 0).then(|| s.read_count as f32 / s.book_count as f32),
         read: all_read,
         title: s.name,
@@ -1180,7 +1222,7 @@ pub fn series_card(s: Series, (propose_epub3, propose_cbz): (bool, bool)) -> Car
 
 /// Cards for the books on the device being browsed, filtered and sorted
 /// like a library listing.
-pub fn device_cards(books: Option<&[DeviceBook]>, search: &str, sort: SortBy) -> Vec<Card> {
+pub fn device_cards(books: Option<&Vec<DeviceBook>>, search: &str, sort: SortBy) -> Vec<Card> {
     let needle = search.trim().to_lowercase();
     let mut books: Vec<&DeviceBook> = books
         .into_iter()
@@ -1208,6 +1250,7 @@ pub fn device_card(b: &DeviceBook) -> Card {
         cover: b.cover.clone(),
         badge: None,
         pill: None,
+        on_device: None,
         progress: None,
         read: false,
         on_press: Message::OpenDeviceBook(b.path.clone()),
@@ -1223,6 +1266,21 @@ pub fn device_card(b: &DeviceBook) -> Card {
             ),
         ],
     }
+}
+
+/// Library book card, tagged when the same book is already on a device.
+fn tagged_book_card(
+    b: Book,
+    propose: (bool, bool),
+    device_keys: &HashSet<String>,
+    device_label: Option<&str>,
+) -> Card {
+    let on_device = device_keys.contains(&device::match_key(&b.title, &b.authors));
+    let mut card = book_card(b, propose);
+    if on_device {
+        card.on_device = device_label.map(str::to_owned);
+    }
+    card
 }
 
 pub fn book_card(b: Book, (propose_epub3, propose_cbz): (bool, bool)) -> Card {
@@ -1278,6 +1336,7 @@ pub fn book_card(b: Book, (propose_epub3, propose_cbz): (bool, bool)) -> Card {
         } else {
             convertible.then(|| "cbr".to_owned())
         },
+        on_device: None,
         read,
         progress: None,
         title: b.title,

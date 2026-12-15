@@ -101,6 +101,23 @@ pub fn list_books(mount: &Path, covers_dir: &Path) -> Vec<DeviceBook> {
     books
 }
 
+/// Key identifying "the same book" across files: a library copy and the copy
+/// sent to a device may differ in name and format (EPUB vs KEPUB), so compare
+/// the title and first author, ignoring case and punctuation.
+pub fn match_key(title: &str, authors: &[String]) -> String {
+    fn norm(s: &str) -> String {
+        s.chars()
+            .filter(|c| c.is_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect()
+    }
+    format!(
+        "{}|{}",
+        norm(title),
+        authors.first().map_or(String::new(), |a| norm(a))
+    )
+}
+
 /// Count the book files stored on a device, ignoring hidden folders (`.kobo`, ...).
 pub fn count_books(mount: &Path) -> usize {
     book_files(mount).count()
@@ -207,6 +224,14 @@ mod tests {
         assert_eq!(books.len(), 1);
         assert_eq!(books[0].title, "Some Book");
         assert_eq!(books[0].format, Format::Pdf);
+    }
+
+    #[test]
+    fn match_key_ignores_case_and_punctuation() {
+        let a = match_key("Dune: Messiah", &["Frank Herbert".into()]);
+        let b = match_key("dune messiah", &["frank  herbert".into(), "Other".into()]);
+        assert_eq!(a, b);
+        assert_ne!(a, match_key("Dune", &["Frank Herbert".into()]));
     }
 
     #[test]

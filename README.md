@@ -1,21 +1,49 @@
 # calibrs
 
-A local library manager for ebooks, comics and manga, written in Rust:
-the library management of Calibre with a cover-first interface inspired by Kavita.
+An alternative to [Calibre](https://calibre-ebook.com) for managing a library of
+ebooks, comics and manga, written in Rust.
+
+## Why
+
+Calibre keeps its own internal database and imposes its own folder structure:
+without Calibre you can no longer browse or trust your files. calibrs takes the
+opposite stance:
+
+> **The files are the single source of truth.**
+
+- Titles, authors, series, covers and other metadata are **written into the files
+  themselves** (OPF for EPUB, `ComicInfo.xml` for CBZ, the Info dictionary for PDF).
+  A CBR is converted to CBZ when its metadata is edited, so it can carry them too.
+- Your folders stay readable and usable with any other tool. Files can be organized
+  with a configurable path format (e.g. using the `{#}` series index placeholder).
+- The SQLite database is **not** a library of record. It only stores the list of
+  library folders (several can be added, e.g. one for books and one for comics or
+  manga) plus a rebuildable cache (index, cover thumbnails). Delete it and a rescan
+  gives back everything.
+
+## Goals
+
+- The metadata management of Calibre: browse, search, batch edit, organize.
+- First-class **EPUB**, **CBZ**, **CBR** and **PDF**, with a focus on EPUB, comics and manga.
+- Cover-first interface inspired by Kavita.
+- Planned: Kobo integration with **on-the-fly conversion** (EPUB to KEPUB when
+  sending), so only one version of each book is ever stored.
+
+Out of scope: calibrs is about **library management only**. It has no built-in
+reader or editor; books open in the system default application, or in a command
+you configure per format.
+
+## Features
 
 - **Cover grid**: series and books shown with their covers, with an adjustable card size.
 - **Series**: comics and manga are grouped by folder, `ComicInfo.xml` or file name
   (`One Piece v012 c1050.cbz`). EPUB series come from Calibre / EPUB3 metadata.
-- **Formats**: EPUB, CBZ, CBR, PDF.
-- **No built-in reader**: books open in the system default application, or in a
-  command you configure per format.
-- **Files stay where they are**: you add library folders and calibrs indexes them.
-  Metadata lives in a local SQLite database; manual edits survive rescans.
-- **Batch metadata editor**: the *Edit → Metadata table* sidebar entry lists books as editable rows (title,
-  authors, series, index; click a column header to sort). Edit cells directly,
-  then *Save*: for EPUBs the changes are written into the file's OPF (atomically,
-  everything else in the archive is left untouched). Other formats are only
-  stored in the database.
+- **Multiple libraries**, each with its own type and folder.
+- **Batch metadata editor**: the *Edit → Metadata table* sidebar entry lists books as
+  editable rows (title, authors, series, index; click a column header to sort).
+  Edit cells directly, then *Save*: changes are written into the files
+  (atomic rewrite, everything else in the archive is left untouched).
+- **File organization** per library with a path format.
 - **Automatic rescans** when files change (can be turned off).
 
 ## Usage

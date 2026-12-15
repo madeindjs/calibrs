@@ -7,7 +7,7 @@
 //! separators it leaves behind.
 
 use crate::db::Db;
-use crate::model::{Book, Id};
+use crate::model::{Book, Id, LibraryKind};
 use crate::{Error, Result};
 use std::path::{Path, PathBuf};
 
@@ -25,6 +25,68 @@ pub const PLACEHOLDERS: &[&str] = &[
     "language",
     "publisher",
 ];
+
+/// A ready-made format, offered before writing a custom one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Preset {
+    pub label: &'static str,
+    pub format: &'static str,
+}
+
+const BOOK_PRESETS: &[Preset] = &[
+    Preset {
+        label: "By author",
+        format: "{authors}/{title}",
+    },
+    Preset {
+        label: "By author, then series",
+        format: "{authors}/{series}/{#} - {title}",
+    },
+    Preset {
+        label: "By series, detailed name",
+        format: "{series}/{authors} - {title} ({published}) [{language}]",
+    },
+];
+
+// Comics and manga keep one folder per series: that is how they are grouped.
+const COMIC_PRESETS: &[Preset] = &[
+    Preset {
+        label: "Series folder",
+        format: "{series}/{series} {#} - {title}",
+    },
+    Preset {
+        label: "Series folder, with year",
+        format: "{series}/{series} {#} - {title} ({published})",
+    },
+    Preset {
+        label: "By publisher, then series",
+        format: "{publisher}/{series}/{series} {#} - {title}",
+    },
+];
+
+const MANGA_PRESETS: &[Preset] = &[
+    Preset {
+        label: "Series folder, volume number",
+        format: "{series}/{series} {#}",
+    },
+    Preset {
+        label: "Series folder, with title",
+        format: "{series}/{series} {#} - {title}",
+    },
+    Preset {
+        label: "Series folder, with year",
+        format: "{series}/{series} {#} ({published})",
+    },
+];
+
+/// Formats suggested for a type of library.
+pub fn presets(kind: LibraryKind) -> &'static [Preset] {
+    match kind {
+        LibraryKind::Books => BOOK_PRESETS,
+        LibraryKind::Comics => COMIC_PRESETS,
+        LibraryKind::Manga => MANGA_PRESETS,
+    }
+}
 
 const MAX_COMPONENT: usize = 200;
 
@@ -268,6 +330,22 @@ mod tests {
         let mut b = book();
         b.title.clear();
         assert_eq!(render("{title}", &b), PathBuf::from("x.epub"));
+    }
+
+    #[test]
+    fn presets_tidy_missing_values() {
+        let mut b = book();
+        b.series_index = None;
+        b.publisher = None;
+        assert_eq!(
+            render(COMIC_PRESETS[2].format, &b),
+            PathBuf::from("Dune/Dune - Dune.epub")
+        );
+        b.series_name = None;
+        assert_eq!(
+            render(BOOK_PRESETS[1].format, &b),
+            PathBuf::from("Frank Herbert/Dune.epub")
+        );
     }
 
     #[test]

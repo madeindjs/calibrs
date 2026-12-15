@@ -247,6 +247,44 @@ pub fn secondary(_: &Theme, status: button::Status) -> button::Style {
     }
 }
 
+/// One choice in a list of options; `selected` outlines it in the accent color.
+pub fn option(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        button::Style {
+            background: Some(
+                if selected || hovered {
+                    SURFACE_HOVER
+                } else {
+                    SURFACE
+                }
+                .into(),
+            ),
+            text_color: TEXT,
+            border: Border {
+                radius: 6.0.into(),
+                width: 1.0,
+                color: if selected { ACCENT } else { color!(0x3a3a42) },
+            },
+            ..Default::default()
+        }
+    }
+}
+
+/// Radio dot drawn at the start of an option.
+pub fn radio_dot(selected: bool) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        // Selected: an accent ring around a light center.
+        background: selected.then(|| TEXT.into()),
+        border: Border {
+            radius: 7.0.into(),
+            width: if selected { 4.0 } else { 1.5 },
+            color: if selected { ACCENT } else { MUTED },
+        },
+        ..Default::default()
+    }
+}
+
 pub fn danger(_: &Theme, status: button::Status) -> button::Style {
     button::Style {
         background: Some(

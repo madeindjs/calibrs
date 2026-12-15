@@ -547,6 +547,25 @@ impl Db {
             .collect())
     }
 
+    /// Up to `limit` books of a library, each from a different series (a
+    /// standalone book is a series of its own), most recently added first.
+    pub fn sample_books(&self, library_id: Id, limit: usize) -> Result<Vec<Book>> {
+        let group = "b.series_id, CASE WHEN b.series_id IS NULL THEN b.id END";
+        let sql = format!(
+            "SELECT * FROM (
+               SELECT {BOOK_COLUMNS},
+                 row_number() OVER (PARTITION BY {group} ORDER BY {SERIES_ORDER}) AS rank,
+                 max(b.added_at) OVER (PARTITION BY {group}) AS recent,
+                 max(b.id) OVER (PARTITION BY {group}) AS latest
+               FROM books b LEFT JOIN series s ON s.id = b.series_id
+               WHERE b.library_id = ?1
+             ) WHERE rank = 1 ORDER BY recent DESC, latest DESC LIMIT ?2"
+        );
+        let mut st = self.conn.prepare(&sql)?;
+        let rows = st.query_map(params![library_id, limit as i64], book_from_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Up to `limit` cover paths of the books of a series, in reading order.
     pub fn series_covers(&self, series_id: Id, limit: usize) -> Result<Vec<PathBuf>> {
         let sql = format!(
@@ -847,6 +866,10 @@ mod tests {
             covers,
             ["/t1.jpg", "/s1.jpg", "/alone.jpg"].map(PathBuf::from)
         );
+        let books = db.sample_books(lib, 2).unwrap();
+        let paths: Vec<_> = books.iter().map(|b| b.path.clone()).collect();
+        assert_eq!(paths, ["/t1.epub", "/s1.epub"].map(PathBuf::from));
+        assert_eq!(books[1].series_name.as_deref(), Some("S"));
         let series = db.series_list(Scope::All, None, SortBy::Title).unwrap();
         let s = series.iter().find(|s| s.name == "S").unwrap();
         assert_eq!(

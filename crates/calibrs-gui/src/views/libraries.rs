@@ -5,7 +5,8 @@ use crate::app::{App, Message};
 use crate::theme;
 use crate::views::grid;
 use crate::views::settings::card;
-use calibrs_core::model::{Id, LibraryKind};
+use calibrs_core::model::{Id, Library, LibraryKind};
+use calibrs_core::organize;
 use iced::widget::{
     Space, button, column, container, pick_list, row, scrollable, text, text_input,
 };
@@ -15,7 +16,7 @@ fn page<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
     scrollable(
         container(content)
             .padding([0, 20])
-            .max_width(900)
+            .max_width(1100)
             .width(Length::Fill),
     )
     .height(Length::Fill)
@@ -166,43 +167,184 @@ pub fn settings_view(app: &App, id: Id) -> Element<'_, Message> {
     .spacing(12)
     .align_y(Alignment::Center);
 
-    let organize = column![
-        row![
-            text_input(
-                "Organize files, e.g. {series}/{authors} - {title} ({published}) [{language}]",
-                lib.organize_format.as_deref().unwrap_or(""),
-            )
-            .on_input(move |v| Message::LibraryFormatChanged(id, v))
-            .size(13)
-            .padding(6)
-            .style(theme::input),
-            button(text("Organize now").size(13))
-                .on_press_maybe(
-                    (lib.organize_format.is_some() && !app.upgrading)
-                        .then_some(Message::OrganizeLibrary(id))
-                )
-                .style(theme::secondary),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center),
-        text("Files move when you save metadata. Click a tag to add it:")
-            .size(11)
-            .color(theme::MUTED),
-        row(calibrs_core::organize::PLACEHOLDERS.iter().map(|tag| {
-            let current = lib.organize_format.clone().unwrap_or_default();
-            button(text(format!("{{{tag}}}")).size(11))
-                .on_press(Message::LibraryFormatChanged(
-                    id,
-                    format!("{current}{{{tag}}}"),
-                ))
-                .padding([2, 6])
-                .style(theme::secondary)
-                .into()
-        }))
-        .spacing(4)
-        .wrap(),
+    let settings = column![
+        card("Folder", folder),
+        card("Organize files", organize_view(app, lib))
     ]
-    .spacing(4);
+    .spacing(16)
+    .width(Length::Fill);
+    let content: Element<'_, Message> = match app.cards.first() {
+        Some(pile) => row![
+            container(grid::card_view(pile, app.config.card_width, f32::INFINITY)).padding(
+                iced::Padding {
+                    top: 8.0,
+                    ..Default::default()
+                }
+            ),
+            settings
+        ]
+        .spacing(24)
+        .into(),
+        None => settings.into(),
+    };
+    page(content)
+}
 
-    page(column![card("Folder", folder), card("Organize files", organize)].spacing(16))
+/// One choice of the format list: a radio dot, a label and a description.
+fn option<'a>(
+    label: &'a str,
+    detail: &'a str,
+    selected: bool,
+    on_press: Message,
+) -> Element<'a, Message> {
+    let dot = container(Space::new())
+        .width(14)
+        .height(14)
+        .style(theme::radio_dot(selected));
+    button(
+        row![
+            dot,
+            column![
+                text(label).size(13),
+                text(detail).size(11).color(theme::MUTED)
+            ]
+            .spacing(2),
+        ]
+        .spacing(12)
+        .align_y(Alignment::Center),
+    )
+    .on_press(on_press)
+    .padding([8, 12])
+    .width(Length::Fill)
+    .style(theme::option(selected))
+    .into()
+}
+
+/// Path of a book relative to its library, with `/` separators.
+fn display_path(path: &std::path::Path) -> String {
+    path.components()
+        .map(|c| c.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// Where a few books of the library would go with the chosen format.
+fn examples<'a>(app: &'a App, lib: &'a Library, format: &str) -> Element<'a, Message> {
+    if app.organize_samples.is_empty() {
+        return text("No book in this library yet.")
+            .size(12)
+            .color(theme::MUTED)
+            .into();
+    }
+    column(app.organize_samples.iter().map(|book| {
+        let current = book.path.strip_prefix(&lib.root_path).unwrap_or(&book.path);
+        let target = organize::render(format, book);
+        let target_line: Element<'_, Message> = if target == current {
+            text(format!("{} (already in place)", display_path(&target)))
+                .size(12)
+                .color(theme::MUTED)
+                .into()
+        } else {
+            text(display_path(&target)).size(12).into()
+        };
+        column![
+            text(display_path(current)).size(11).color(theme::MUTED),
+            row![text("→").size(12).color(theme::ACCENT), target_line].spacing(6),
+        ]
+        .spacing(2)
+        .into()
+    }))
+    .spacing(10)
+    .into()
+}
+
+/// Choice of the file layout: no moves, a preset or a custom format, with examples.
+fn organize_view<'a>(app: &'a App, lib: &'a Library) -> Element<'a, Message> {
+    let id = lib.id;
+    let format = lib.organize_format.as_deref();
+    let presets = organize::presets(lib.kind);
+    let custom =
+        app.organize_custom || format.is_some_and(|f| presets.iter().all(|p| p.format != f));
+
+    let mut options = column![option(
+        "Don't move files",
+        "Files stay where they are.",
+        !custom && format.is_none(),
+        Message::OrganizePreset(id, None),
+    )]
+    .spacing(6);
+    for preset in presets {
+        options = options.push(option(
+            preset.label,
+            preset.format,
+            !custom && format == Some(preset.format),
+            Message::OrganizePreset(id, Some(preset.format)),
+        ));
+    }
+    options = options.push(option(
+        "Custom",
+        "Write your own format from the tags below.",
+        custom,
+        Message::OrganizeCustom,
+    ));
+
+    let mut content = column![
+        text("Files move to the path the format gives them when you save their metadata.")
+            .size(12)
+            .color(theme::MUTED),
+        options,
+    ]
+    .spacing(12);
+
+    if custom {
+        let current = format.unwrap_or_default();
+        content = content.push(
+            column![
+                text_input("{series}/{authors} - {title} ({published})", current)
+                    .on_input(move |v| Message::LibraryFormatChanged(id, v))
+                    .size(13)
+                    .padding(8)
+                    .style(theme::input),
+                text("Click a tag to add it. A tag without a value disappears, along with its brackets.")
+                    .size(11)
+                    .color(theme::MUTED),
+                row(organize::PLACEHOLDERS.iter().map(|tag| {
+                    button(text(format!("{{{tag}}}")).size(11))
+                        .on_press(Message::LibraryFormatChanged(
+                            id,
+                            format!("{current}{{{tag}}}"),
+                        ))
+                        .padding([2, 6])
+                        .style(theme::secondary)
+                        .into()
+                }))
+                .spacing(4)
+                .wrap(),
+            ]
+            .spacing(6),
+        );
+    }
+
+    if let Some(format) = format {
+        content = content.push(
+            column![
+                text("Examples").size(14),
+                examples(app, lib, format),
+                row![
+                    text("Existing files only move when you organize them.")
+                        .size(11)
+                        .color(theme::MUTED)
+                        .width(Length::Fill),
+                    button(text("Organize now").size(13))
+                        .on_press_maybe((!app.upgrading).then_some(Message::OrganizeLibrary(id)))
+                        .padding([6, 14])
+                        .style(theme::primary),
+                ]
+                .spacing(12)
+                .align_y(Alignment::Center),
+            ]
+            .spacing(10),
+        );
+    }
+    content.into()
 }

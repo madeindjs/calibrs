@@ -201,6 +201,11 @@ pub enum Message {
     ConfirmRemove(Option<Id>),
     Rescan(Id),
     LibraryFormatChanged(Id, String),
+    /// A preset format chosen for a library (`None`: files are not moved).
+    OrganizePreset(Id, Option<&'static str>),
+    /// "Custom" chosen among the organize formats: show the editor.
+    OrganizeCustom,
+    RevealLibrary(Id),
     OrganizeLibrary(Id),
     LibraryOrganized(Result<(usize, usize), String>),
     RescanAll,
@@ -524,6 +529,10 @@ pub struct App {
 
     pub new_library: NewLibrary,
     pub confirm_remove: Option<Id>,
+    /// A few books of the library open in `Route::LibrarySettings`, to preview its format.
+    pub organize_samples: Vec<Book>,
+    /// The custom format editor is open even though the format matches a preset.
+    pub organize_custom: bool,
     /// Open while choosing how to send a comic to a Kobo.
     pub send_dialog: Option<SendDialog>,
     pub scanning: HashMap<Id, ScanProgress>,
@@ -583,6 +592,8 @@ impl App {
             table: TableState::default(),
             new_library: NewLibrary::default(),
             confirm_remove: None,
+            organize_samples: Vec::new(),
+            organize_custom: false,
             send_dialog: None,
             scanning: HashMap::new(),
             pending_rescan: HashSet::new(),
@@ -905,9 +916,19 @@ impl App {
                 }
                 Route::Settings | Route::AddLibrary => {}
                 Route::LibrarySettings(id) => {
-                    if !self.libraries.iter().any(|l| l.id == *id) {
+                    let Some(lib) = self.libraries.iter().find(|l| l.id == *id) else {
                         return Err(calibrs_core::Error::NotFound);
-                    }
+                    };
+                    let covers = db.sample_covers(Scope::Library(lib.id), 3)?;
+                    let status = library_status(lib, self.scanning.get(&lib.id));
+                    let mut pile = library_pile(lib, status, covers);
+                    pile.on_press = Message::RevealLibrary(lib.id);
+                    pile.menu = vec![
+                        ("Show in folder".to_owned(), Message::RevealLibrary(lib.id)),
+                        ("Rescan".to_owned(), Message::Rescan(lib.id)),
+                    ];
+                    self.cards = vec![pile];
+                    self.organize_samples = db.sample_books(lib.id, 3)?;
                 }
                 Route::Device(mount) => {
                     self.cards =
@@ -944,6 +965,7 @@ impl App {
         self.menu_open = false;
         self.edit = None;
         self.confirm_remove = None;
+        self.organize_custom = false;
         self.table.fill = None;
         self.scroll_y = 0.0;
         self.reload();
@@ -1863,6 +1885,20 @@ impl App {
                     if self.report(r).is_some() {
                         self.reload_libraries();
                     }
+                }
+            }
+            Message::OrganizePreset(id, format) => {
+                self.organize_custom = false;
+                return self.update(Message::LibraryFormatChanged(
+                    id,
+                    format.unwrap_or_default().to_owned(),
+                ));
+            }
+            Message::OrganizeCustom => self.organize_custom = true,
+            Message::RevealLibrary(id) => {
+                if let Some(lib) = self.libraries.iter().find(|l| l.id == id) {
+                    let r = launcher::reveal(&lib.root_path);
+                    self.report(r);
                 }
             }
             Message::OrganizeLibrary(id) => {

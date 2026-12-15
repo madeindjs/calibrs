@@ -5,14 +5,13 @@ pub mod book_fx;
 pub mod grid;
 pub mod series_detail;
 pub mod settings;
-pub mod sidebar;
 pub mod table;
 pub mod toolbar;
 
 use crate::app::{App, Message, Route};
 use crate::theme;
-use iced::widget::{Space, button, column, container, row, scrollable, stack, text};
-use iced::{Alignment, Element, Length};
+use iced::widget::{Space, button, column, container, row, stack, text};
+use iced::{Alignment, Element, Length, Padding};
 
 pub fn view(app: &App) -> Element<'_, Message> {
     let content: Element<'_, Message> = match &app.db {
@@ -28,12 +27,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         Ok(_) => main_content(app),
     };
 
-    let mut main = column![toolbar::view(app), content].height(Length::Fill);
-    if app.route == Route::Settings {
-        main = column![content_header(app), settings::view(app)].height(Length::Fill);
-    }
-
-    let body = row![sidebar::view(app), main.width(Length::Fill)];
+    let body = column![toolbar::view(app), transition(app, content)].height(Length::Fill);
     match &app.status {
         Some(status) => stack![
             body,
@@ -61,24 +55,40 @@ pub fn view(app: &App) -> Element<'_, Message> {
     }
 }
 
-fn content_header(_app: &App) -> Element<'_, Message> {
-    container(text("Settings").size(22))
-        .padding([16, 20])
-        .into()
+/// Slide the new screen up and fade it in while `app.anim` goes from 0 to 1.
+fn transition<'a>(app: &App, content: Element<'a, Message>) -> Element<'a, Message> {
+    if app.anim >= 1.0 {
+        return content;
+    }
+    let eased = 1.0 - (1.0 - app.anim).powi(3);
+    stack![
+        container(content)
+            .padding(Padding {
+                top: (1.0 - eased) * 32.0,
+                ..Padding::ZERO
+            })
+            .width(Length::Fill)
+            .height(Length::Fill),
+        container(Space::new())
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(theme::fade(1.0 - eased)),
+    ]
+    .into()
 }
 
 fn main_content(app: &App) -> Element<'_, Message> {
     match &app.route {
         Route::Device(_) if app.cards.is_empty() => device_empty_state(app),
-        Route::Series(_) | Route::Books { .. } if app.cards.is_empty() => empty_state(app),
-        Route::Series(_) | Route::Books { .. } | Route::Device(_) => {
+        _ if app.cards.is_empty() && (app.searching() || app.route.is_grid()) => empty_state(app),
+        _ if app.searching() => grid::view(&app.cards, app.config.card_width, app.scroll_y),
+        Route::Home | Route::Kind(_) | Route::Device(_) => {
             grid::view(&app.cards, app.config.card_width, app.scroll_y)
         }
-        Route::Table(_) => table::view(app),
-        Route::Authors(_) => authors(app),
+        Route::Table => table::view(app),
         Route::SeriesDetail(_) => series_detail::view(app),
         Route::BookDetail(_) => book_detail::view(app),
-        Route::Settings => Space::new().into(),
+        Route::Settings => settings::view(app),
     }
 }
 
@@ -130,34 +140,6 @@ fn empty_state(app: &App) -> Element<'_, Message> {
             .align_x(Alignment::Center),
     )
     .center(Length::Fill)
-    .into()
-}
-
-fn authors(app: &App) -> Element<'_, Message> {
-    let scope = app.route.scope();
-    let items = app.authors.iter().map(|(name, count)| {
-        button(
-            row![
-                text(name).width(Length::Fill),
-                text(count.to_string()).color(theme::MUTED)
-            ]
-            .align_y(Alignment::Center),
-        )
-        .on_press(Message::Navigate(Route::Books {
-            scope,
-            author: Some(name.clone()),
-        }))
-        .padding([10, 14])
-        .width(Length::Fill)
-        .style(theme::card)
-        .into()
-    });
-    scrollable(
-        container(column(items).spacing(2).max_width(700))
-            .padding(20)
-            .width(Length::Fill),
-    )
-    .height(Length::Fill)
     .into()
 }
 

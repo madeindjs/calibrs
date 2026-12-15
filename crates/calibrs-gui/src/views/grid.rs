@@ -36,6 +36,8 @@ pub struct Card {
     pub on_press: Message,
     /// Quick "open in reader" action shown on hover (books only).
     pub on_open: Option<Message>,
+    /// Set for piles (series, library types, devices): the covers shown behind the main one.
+    pub pile: Option<Vec<PathBuf>>,
     /// Context menu entries shown on right click: (label, action).
     pub menu: Vec<(String, Message)>,
 }
@@ -77,7 +79,59 @@ pub fn window(width: f32, height: f32, card_width: f32, count: usize, scroll_y: 
     }
 }
 
+/// Share of the card taken by the front cover of a pile.
+const PILE_FRONT: f32 = 0.86;
+/// Offset between two stacked covers, as a share of the card.
+const PILE_STEP: f32 = 0.07;
+
+/// Covers laid on top of each other: the main one in front, two others peeking out behind.
+fn pile<'a>(card: &'a Card, backs: &'a [PathBuf], width: f32) -> Element<'a, Message> {
+    let height = width * 1.5;
+    let (fw, fh) = (width * PILE_FRONT, height * PILE_FRONT);
+    let mut layers = stack![Space::new().width(width).height(height)]
+        .width(width)
+        .height(height);
+    // Farthest cover first so that nearer ones are drawn over it.
+    for k in (1..=2usize).rev() {
+        let padding = Padding {
+            left: width * PILE_STEP * k as f32,
+            top: height * PILE_STEP * (2 - k) as f32,
+            ..Padding::ZERO
+        };
+        let sheet: Element<'a, Message> = match backs.get(k - 1) {
+            Some(path) => image(image::Handle::from_path(path))
+                .width(fw)
+                .height(fh)
+                .content_fit(iced::ContentFit::Cover)
+                .border_radius(6.0)
+                .into(),
+            None => container(Space::new())
+                .width(fw)
+                .height(fh)
+                .style(theme::placeholder_cover)
+                .into(),
+        };
+        layers = layers.push(container(sheet).padding(padding));
+    }
+    let front = single_cover(card, fw);
+    layers
+        .push(
+            container(front)
+                .width(width)
+                .height(height)
+                .align_bottom(Length::Fill),
+        )
+        .into()
+}
+
 fn cover<'a>(card: &'a Card, width: f32) -> Element<'a, Message> {
+    match &card.pile {
+        Some(backs) => pile(card, backs, width),
+        None => single_cover(card, width),
+    }
+}
+
+fn single_cover<'a>(card: &'a Card, width: f32) -> Element<'a, Message> {
     let height = width * 1.5;
     let handle = card.cover.as_ref().map(image::Handle::from_path);
     let base: Element<'a, Message> = match &handle {

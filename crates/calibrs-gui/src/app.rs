@@ -14,57 +14,46 @@ use iced::widget::scrollable::Viewport;
 use iced::{Subscription, Task};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Route {
-    Series(Scope),
-    Books {
-        scope: Scope,
-        author: Option<String>,
-    },
-    Authors(Scope),
+    /// One pile per library type (and per connected device).
+    Home,
+    /// Series piles and standalone books of a library type.
+    Kind(LibraryKind),
     SeriesDetail(Id),
     BookDetail(Id),
-    Table(Scope),
+    Table,
     Settings,
     /// Books stored on the device mounted at this path.
     Device(PathBuf),
 }
 
 impl Route {
-    /// Libraries the route is scoped to.
-    pub fn scope(&self) -> Scope {
-        match self {
-            Route::Series(s)
-            | Route::Authors(s)
-            | Route::Table(s)
-            | Route::Books { scope: s, .. } => *s,
-            _ => Scope::All,
-        }
-    }
-
-    /// Series, books or authors listing.
-    pub fn is_browse(&self) -> bool {
-        matches!(
-            self,
-            Route::Series(_) | Route::Books { .. } | Route::Authors(_)
-        )
-    }
-
+    /// Routes whose content is a grid of cards.
     pub fn is_grid(&self) -> bool {
+        matches!(self, Route::Home | Route::Kind(_) | Route::Device(_))
+    }
+
+    /// Routes that the search replaces with a flat list of results.
+    pub fn is_searchable(&self) -> bool {
         matches!(
             self,
-            Route::Series(_) | Route::Books { .. } | Route::Device(_)
+            Route::Home | Route::Kind(_) | Route::SeriesDetail(_) | Route::BookDetail(_)
         )
     }
 }
+
+/// How long the transition between two screens lasts.
+const ANIMATION: Duration = Duration::from_millis(280);
 
 #[derive(Debug, Clone)]
 pub enum Message {
     DockIcon,
     Navigate(Route),
-    Back,
+    Frame(Instant),
+    MenuToggle(bool),
     Scrolled(Viewport),
     SearchChanged(String),
     SearchDebounced(u64),
@@ -242,7 +231,11 @@ pub struct App {
     pub db: Result<Db, String>,
     pub libraries: Vec<Library>,
     pub route: Route,
-    history: Vec<Route>,
+    /// Progress of the screen transition, from 0 to 1 (1 = finished).
+    pub anim: f32,
+    anim_start: Option<Instant>,
+    /// The "⋮" menu is open.
+    pub menu_open: bool,
 
     pub search: String,
     search_generation: u64,
@@ -250,11 +243,6 @@ pub struct App {
     pub scroll_y: f32,
 
     pub cards: Vec<Card>,
-    pub authors: Vec<(String, i64)>,
-    /// Sidebar totals: (series, books, authors).
-    pub totals: (i64, i64, i64),
-    /// Sidebar book counts per library type.
-    pub kind_counts: Vec<(LibraryKind, i64)>,
     pub series: Option<Series>,
     pub series_books: Vec<Card>,
     pub book: Option<Book>,
@@ -298,16 +286,15 @@ impl App {
             config,
             db,
             libraries: Vec::new(),
-            route: Route::Series(Scope::All),
-            history: Vec::new(),
+            route: Route::Home,
+            anim: 1.0,
+            anim_start: None,
+            menu_open: false,
             search: String::new(),
             search_generation: 0,
             sort: SortBy::Title,
             scroll_y: 0.0,
             cards: Vec::new(),
-            authors: Vec::new(),
-            totals: (0, 0, 0),
-            kind_counts: Vec::new(),
             series: None,
             series_books: Vec::new(),
             book: None,
@@ -428,64 +415,140 @@ impl App {
         }
     }
 
+    /// The search replaces the current screen with a flat list of results.
+    pub fn searching(&self) -> bool {
+        !self.search.trim().is_empty() && self.route.is_searchable()
+    }
+
+    /// Path shown in the toolbar: each entry but the last one is a link.
+    pub fn breadcrumb(&self) -> Vec<(String, Option<Route>)> {
+        let kind_of = |library_id: Id| {
+            self.libraries
+                .iter()
+                .find(|l| l.id == library_id)
+                .map(|l| l.kind)
+        };
+        let mut path = vec![("Home".to_owned(), Some(Route::Home))];
+        let push_kind = |path: &mut Vec<_>, kind: Option<LibraryKind>| {
+            if let Some(k) = kind {
+                path.push((k.label().to_owned(), Some(Route::Kind(k))));
+            }
+        };
+        match &self.route {
+            Route::Home => {}
+            Route::Kind(k) => push_kind(&mut path, Some(*k)),
+            Route::SeriesDetail(_) => {
+                if let Some(s) = &self.series {
+                    push_kind(&mut path, kind_of(s.library_id));
+                    path.push((s.name.clone(), Some(self.route.clone())));
+                }
+            }
+            Route::BookDetail(_) => {
+                if let Some(b) = &self.book {
+                    push_kind(&mut path, kind_of(b.library_id));
+                    if let (Some(id), Some(name)) = (b.series_id, &b.series_name) {
+                        path.push((name.clone(), Some(Route::SeriesDetail(id))));
+                    }
+                    path.push((b.title.clone(), Some(self.route.clone())));
+                }
+            }
+            Route::Table => path.push(("Metadata table".to_owned(), Some(self.route.clone()))),
+            Route::Settings => path.push(("Settings".to_owned(), Some(self.route.clone()))),
+            Route::Device(mount) => {
+                let name = self
+                    .devices
+                    .iter()
+                    .find(|d| &d.mount == mount)
+                    .map_or("Device", |d| d.kind.label());
+                path.push((name.to_owned(), Some(self.route.clone())));
+            }
+        }
+        if self.searching() {
+            path.push(("Search".to_owned(), Some(self.route.clone())));
+        }
+        // The current screen is the last entry and is not a link.
+        if let Some(last) = path.last_mut() {
+            last.1 = None;
+        }
+        path
+    }
+
     /// Reload the data shown by the current route.
     fn reload(&mut self) {
         let Ok(db) = &self.db else { return };
         let propose = (self.config.propose_epub3, self.config.propose_cbz);
-        if let Ok(t) = db.totals() {
-            self.totals = t;
-        }
-        self.kind_counts = LibraryKind::ALL
-            .iter()
-            .filter_map(|k| Some((*k, db.book_count(Scope::Kind(*k)).ok()?)))
-            .collect();
         let search = Some(self.search.trim().to_owned()).filter(|s| !s.is_empty());
         let device_keys = self.device_keys.clone();
         let device_label = self.devices.first().map(|d| d.kind.label().to_owned());
+        let book_cards = |books: Vec<Book>| -> Vec<Card> {
+            books
+                .into_iter()
+                .map(|b| tagged_book_card(b, propose, &device_keys, device_label.as_deref()))
+                .collect()
+        };
+        let searching = self.searching();
         let result: calibrs_core::Result<()> = (|| {
+            if searching {
+                let scope = match &self.route {
+                    Route::Kind(k) => Scope::Kind(*k),
+                    _ => Scope::All,
+                };
+                let q = BookQuery {
+                    scope,
+                    search,
+                    sort: self.sort,
+                    ..Default::default()
+                };
+                self.cards = book_cards(db.books(&q)?);
+                return Ok(());
+            }
             match &self.route {
-                Route::Series(scope) => {
-                    let series = db.series_list(*scope, search.as_deref(), self.sort)?;
-                    self.cards = series
-                        .into_iter()
-                        .map(|s| series_card(s, propose))
-                        .collect();
+                Route::Home => {
+                    let mut cards = Vec::new();
+                    for kind in LibraryKind::ALL.iter().copied() {
+                        let scope = Scope::Kind(kind);
+                        let count = db.book_count(scope)?;
+                        if count == 0 && !self.libraries.iter().any(|l| l.kind == kind) {
+                            continue;
+                        }
+                        cards.push(kind_pile(kind, count, db.sample_covers(scope, 3)?));
+                    }
+                    for dev in &self.devices {
+                        let books = self.device_books.get(&dev.mount);
+                        cards.push(device_pile(dev, books.map(Vec::len)));
+                    }
+                    self.cards = cards;
                 }
-                Route::Books { scope, author } => {
+                Route::Kind(kind) => {
+                    let scope = Scope::Kind(*kind);
+                    let mut cards = Vec::new();
+                    for s in db.series_list(scope, None, self.sort)? {
+                        let covers = db.series_covers(s.id, 3)?;
+                        let mut card = series_card(s, propose);
+                        card.cover = covers.first().cloned().or(card.cover);
+                        card.pile = Some(covers.into_iter().skip(1).collect());
+                        cards.push(card);
+                    }
                     let q = BookQuery {
-                        scope: *scope,
-                        author: author.clone(),
-                        search,
+                        scope,
+                        no_series: true,
                         sort: self.sort,
                         ..Default::default()
                     };
-                    self.cards = db
-                        .books(&q)?
-                        .into_iter()
-                        .map(|b| {
-                            tagged_book_card(b, propose, &device_keys, device_label.as_deref())
-                        })
-                        .collect();
+                    cards.extend(book_cards(db.books(&q)?));
+                    self.cards = cards;
                 }
-                Route::Authors(scope) => self.authors = db.authors(*scope)?,
                 Route::SeriesDetail(id) => {
                     self.series = Some(db.series(*id)?);
                     let q = BookQuery {
                         series_id: Some(*id),
                         ..Default::default()
                     };
-                    self.series_books = db
-                        .books(&q)?
-                        .into_iter()
-                        .map(|b| {
-                            tagged_book_card(b, propose, &device_keys, device_label.as_deref())
-                        })
-                        .collect();
+                    self.series_books = book_cards(db.books(&q)?);
                 }
                 Route::BookDetail(id) => self.book = Some(db.book(*id)?),
-                Route::Table(scope) => {
+                Route::Table => {
                     let q = BookQuery {
-                        scope: *scope,
                         search,
                         sort: self.sort,
                         ..Default::default()
@@ -501,7 +564,7 @@ impl App {
         })();
         if let Err(calibrs_core::Error::NotFound) = result {
             // The item disappeared (rescan, edit): go back to a safe place.
-            self.route = Route::Series(Scope::All);
+            self.route = Route::Home;
             self.reload();
         } else {
             self.report(result);
@@ -510,22 +573,24 @@ impl App {
 
     fn navigate(&mut self, route: Route) -> Task<Message> {
         if route != self.route {
-            self.history.push(std::mem::replace(&mut self.route, route));
+            self.anim = 0.0;
+            self.anim_start = None;
         }
+        self.route = route;
+        self.search.clear();
+        self.search_generation += 1;
+        self.menu_open = false;
         self.edit = None;
         self.confirm_remove = None;
         self.scroll_y = 0.0;
         self.reload();
         let scroll = operation::scroll_to(views::grid::GRID_ID, AbsoluteOffset { x: 0.0, y: 0.0 });
-        match &self.route {
-            Route::Device(mount) => {
-                if !self.device_books.contains_key(mount) {
-                    self.cards.clear();
-                }
-                scroll
-            }
-            _ => scroll,
+        if let Route::Device(mount) = &self.route
+            && !self.device_books.contains_key(mount)
+        {
+            self.cards.clear();
         }
+        scroll
     }
 
     /// Read the books of a device in the background.
@@ -632,28 +697,17 @@ impl App {
         match message {
             Message::DockIcon => crate::dock::set_icon(include_bytes!("../../../assets/logo.png")),
             Message::Navigate(route) => return self.navigate(route),
-            Message::Back => {
-                if let Some(route) = self.history.pop() {
-                    self.route = route;
-                    self.edit = None;
-                    self.reload();
-                }
+            Message::Frame(now) => {
+                let start = *self.anim_start.get_or_insert(now);
+                let t = now.saturating_duration_since(start).as_secs_f32() / ANIMATION.as_secs_f32();
+                self.anim = t.clamp(0.0, 1.0);
             }
+            Message::MenuToggle(open) => self.menu_open = open,
             Message::Scrolled(viewport) => self.scroll_y = viewport.absolute_offset().y,
             Message::SearchChanged(s) => {
                 self.search = s;
                 self.search_generation += 1;
                 let generation = self.search_generation;
-                if !self.route.is_grid() && !matches!(self.route, Route::Table(_)) {
-                    let scope = self.route.scope();
-                    self.history.push(std::mem::replace(
-                        &mut self.route,
-                        Route::Books {
-                            scope,
-                            author: None,
-                        },
-                    ));
-                }
                 return Task::perform(tokio::time::sleep(Duration::from_millis(150)), move |_| {
                     Message::SearchDebounced(generation)
                 });
@@ -1029,15 +1083,7 @@ impl App {
                             self.reload_libraries();
                             self.status = Some(format!("Scanning {name}…"));
                             let scan = self.start_scan(id);
-                            let route = if form.kind.folder_is_series() {
-                                Route::Series(Scope::Library(id))
-                            } else {
-                                Route::Books {
-                                    scope: Scope::Library(id),
-                                    author: None,
-                                }
-                            };
-                            return Task::batch([scan, self.navigate(route)]);
+                            return Task::batch([scan, self.navigate(Route::Kind(form.kind))]);
                         }
                         None => self.new_library = form,
                     }
@@ -1049,7 +1095,6 @@ impl App {
                     let r = db.remove_library(id);
                     self.report(r);
                     self.reload_libraries();
-                    self.history.retain(|r| r.scope() != Scope::Library(id));
                     self.reload();
                 }
             }
@@ -1165,7 +1210,7 @@ impl App {
                 if let Route::Device(mount) = &self.route
                     && !self.devices.iter().any(|d| &d.mount == mount)
                 {
-                    tasks.push(self.navigate(Route::Series(Scope::All)));
+                    tasks.push(self.navigate(Route::Home));
                 }
                 return Task::batch(tasks);
             }
@@ -1183,7 +1228,10 @@ impl App {
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
-        let devices = Subscription::run(device_stream);
+        let mut devices = Subscription::run(device_stream);
+        if self.anim < 1.0 {
+            devices = Subscription::batch([devices, iced::window::frames().map(Message::Frame)]);
+        }
         if !self.config.watch || self.libraries.is_empty() {
             return devices;
         }
@@ -1293,7 +1341,52 @@ pub fn series_card(s: Series, (propose_epub3, propose_cbz): (bool, bool)) -> Car
         pill: None,
         on_press: Message::Navigate(Route::SeriesDetail(s.id)),
         on_open: None,
+        pile: Some(Vec::new()),
         menu,
+    }
+}
+
+/// Home pile of a library type.
+fn kind_pile(kind: LibraryKind, count: i64, covers: Vec<PathBuf>) -> Card {
+    Card {
+        title: kind.label().to_owned(),
+        subtitle: Some(books_count(count)),
+        cover: covers.first().cloned(),
+        badge: None,
+        pill: None,
+        on_device: None,
+        progress: None,
+        read: false,
+        on_press: Message::Navigate(Route::Kind(kind)),
+        on_open: None,
+        pile: Some(covers.into_iter().skip(1).collect()),
+        menu: Vec::new(),
+    }
+}
+
+/// Home pile of a connected device.
+fn device_pile(dev: &Device, count: Option<usize>) -> Card {
+    Card {
+        title: dev.kind.label().to_owned(),
+        subtitle: Some(count.map_or_else(|| "Reading…".to_owned(), |n| books_count(n as i64))),
+        cover: None,
+        badge: None,
+        pill: None,
+        on_device: None,
+        progress: None,
+        read: false,
+        on_press: Message::Navigate(Route::Device(dev.mount.clone())),
+        on_open: None,
+        pile: Some(Vec::new()),
+        menu: Vec::new(),
+    }
+}
+
+fn books_count(n: i64) -> String {
+    if n == 1 {
+        "1 book".to_owned()
+    } else {
+        format!("{n} books")
     }
 }
 
@@ -1332,6 +1425,7 @@ pub fn device_card(b: &DeviceBook) -> Card {
         read: false,
         on_press: Message::OpenDeviceBook(b.path.clone()),
         on_open: Some(Message::OpenDeviceBook(b.path.clone())),
+        pile: None,
         menu: vec![
             (
                 "▶  Read".to_owned(),
@@ -1437,6 +1531,7 @@ pub fn book_card(b: Book, (propose_epub3, propose_cbz): (bool, bool)) -> Card {
         cover: b.cover_path,
         on_press: Message::Navigate(Route::BookDetail(b.id)),
         on_open: Some(Message::OpenBook(b.id)),
+        pile: None,
         menu,
     }
 }
@@ -1646,17 +1741,11 @@ mod tests {
     }
 
     #[test]
-    fn route_scope() {
-        assert_eq!(
-            Route::Books {
-                scope: Scope::Library(3),
-                author: None
-            }
-            .scope(),
-            Scope::Library(3)
-        );
-        assert_eq!(Route::BookDetail(1).scope(), Scope::All);
-        assert!(Route::Series(Scope::All).is_grid());
+    fn route_kinds() {
+        assert!(Route::Home.is_grid());
+        assert!(Route::Kind(LibraryKind::Manga).is_grid());
         assert!(!Route::Settings.is_grid());
+        assert!(Route::BookDetail(1).is_searchable());
+        assert!(!Route::Table.is_searchable());
     }
 }

@@ -1,7 +1,7 @@
 use crate::app::{App, EditField, EditForm, Message, Route};
 use crate::theme;
 use crate::views::file_size;
-use calibrs_core::model::{Book, Format, ReadStatus, Scope};
+use calibrs_core::model::{Book, Format, ReadStatus};
 use iced::widget::{
     Space, button, column, container, image, pick_list, row, scrollable, text, text_input,
 };
@@ -95,10 +95,7 @@ fn details<'a>(app: &App, book: &'a Book) -> Element<'a, Message> {
     if !book.authors.is_empty() {
         let authors = book.authors.iter().map(|a| {
             button(text(a).size(15))
-                .on_press(Message::Navigate(Route::Books {
-                    scope: Scope::All,
-                    author: Some(a.clone()),
-                }))
+                .on_press(Message::SearchChanged(a.clone()))
                 .padding([2, 6])
                 .style(theme::card)
                 .into()

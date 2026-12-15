@@ -27,6 +27,8 @@ pub struct NewBook {
 pub struct BookQuery {
     pub scope: Scope,
     pub series_id: Option<Id>,
+    /// Only books that belong to no series.
+    pub no_series: bool,
     pub author: Option<String>,
     pub search: Option<String>,
     pub sort: SortBy,
@@ -400,6 +402,9 @@ impl Db {
             sql.push_str(" AND b.series_id = ?");
             args.push(id.into());
         }
+        if q.no_series {
+            sql.push_str(" AND b.series_id IS NULL");
+        }
         if let Some(author) = &q.author {
             sql.push_str(
                 " AND b.id IN (SELECT ba.book_id FROM book_authors ba
@@ -510,6 +515,40 @@ impl Db {
         Ok(self
             .conn
             .query_row(&sql, params_from_iter(args), |r| r.get(0))?)
+    }
+
+    /// Up to `limit` cover paths of the books in a scope, for the home piles.
+    pub fn sample_covers(&self, scope: Scope, limit: usize) -> Result<Vec<PathBuf>> {
+        let mut sql = String::from("SELECT b.cover_path FROM books b WHERE b.cover_path IS NOT NULL");
+        let mut args: Vec<Value> = Vec::new();
+        if let Some((cond, v)) = scope.condition("b.library_id") {
+            sql.push_str(&format!(" AND {cond}"));
+            args.push(v);
+        }
+        sql.push_str(" ORDER BY b.added_at DESC, b.id DESC LIMIT ?");
+        args.push((limit as i64).into());
+        let mut st = self.conn.prepare(&sql)?;
+        let rows = st.query_map(params_from_iter(args), |r| r.get::<_, String>(0))?;
+        Ok(rows
+            .collect::<rusqlite::Result<Vec<_>>>()?
+            .into_iter()
+            .map(PathBuf::from)
+            .collect())
+    }
+
+    /// Up to `limit` cover paths of the books of a series, in reading order.
+    pub fn series_covers(&self, series_id: Id, limit: usize) -> Result<Vec<PathBuf>> {
+        let sql = format!(
+            "SELECT b.cover_path FROM books b WHERE b.series_id = ?1
+               AND b.cover_path IS NOT NULL ORDER BY {SERIES_ORDER} LIMIT ?2"
+        );
+        let mut st = self.conn.prepare(&sql)?;
+        let rows = st.query_map(params![series_id, limit as i64], |r| r.get::<_, String>(0))?;
+        Ok(rows
+            .collect::<rusqlite::Result<Vec<_>>>()?
+            .into_iter()
+            .map(PathBuf::from)
+            .collect())
     }
 
     /// Totals across all libraries: (series, books, authors).
@@ -711,6 +750,29 @@ mod tests {
         b.meta.epub_version = Some("2.0".into());
         db.upsert_book(&b).unwrap();
         assert_eq!(db.file_states(lib).unwrap()[Path::new("/a.epub")].0, 1);
+    }
+
+    #[test]
+    fn standalone_books_and_sample_covers() {
+        let (db, lib) = db_with_lib(LibraryKind::Books);
+        let mut a = new_book(lib, "/lib/a.epub", "A", Some("S"), None);
+        a.cover_path = Some(PathBuf::from("/c/a.jpg"));
+        db.upsert_book(&a).unwrap();
+        db.upsert_book(&new_book(lib, "/lib/b.epub", "B", None, None))
+            .unwrap();
+        let alone = db
+            .books(&BookQuery {
+                no_series: true,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(alone.len(), 1);
+        assert_eq!(alone[0].title, "B");
+        let covers = db.sample_covers(Scope::Kind(LibraryKind::Books), 3).unwrap();
+        assert_eq!(covers, vec![PathBuf::from("/c/a.jpg")]);
+        assert!(db.sample_covers(Scope::Kind(LibraryKind::Manga), 3).unwrap().is_empty());
+        let series = db.series_list(Scope::All, None, SortBy::Title).unwrap();
+        assert_eq!(db.series_covers(series[0].id, 3).unwrap().len(), 1);
     }
 
     #[test]

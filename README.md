@@ -43,7 +43,7 @@ you configure per format.
 - **Series**: comics and manga are grouped by folder, `ComicInfo.xml` or file name
   (`One Piece v012 c1050.cbz`). EPUB series come from Calibre / EPUB3 metadata.
 - **Multiple libraries**, each with its own type and folder.
-- **Batch metadata editor**: the *Edit → Metadata table* sidebar entry lists books as
+- **Batch metadata editor**: the *⋮ → Metadata table* menu entry lists books as
   editable rows (title, authors, series, index; click a column header to sort).
   Edit cells directly, then *Save*: changes are written into the files
   (atomic rewrite, everything else in the archive is left untouched).

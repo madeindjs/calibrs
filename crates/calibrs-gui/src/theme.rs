@@ -4,7 +4,6 @@ use iced::widget::{button, container, text_input};
 use iced::{Background, Border, Color, Shadow, Theme, Vector, color};
 
 pub const BG: Color = color!(0x121212);
-pub const SIDEBAR: Color = color!(0x1b1b1f);
 pub const SURFACE: Color = color!(0x24242a);
 pub const SURFACE_HOVER: Color = color!(0x2f2f37);
 pub const ACCENT: Color = color!(0x4ac694);
@@ -27,9 +26,10 @@ pub fn theme() -> Theme {
     )
 }
 
-pub fn sidebar(_: &Theme) -> container::Style {
-    container::Style {
-        background: Some(SIDEBAR.into()),
+/// Cover of the background that hides a screen while it appears (`alpha` 1 = hidden).
+pub fn fade(alpha: f32) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(Background::Color(Color { a: alpha, ..BG })),
         ..Default::default()
     }
 }

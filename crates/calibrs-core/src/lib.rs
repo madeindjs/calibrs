@@ -13,6 +13,7 @@ pub mod device;
 pub mod edit;
 pub mod launcher;
 pub mod organize;
+pub mod pages;
 pub mod scan;
 pub mod series;
 pub mod thumbs;

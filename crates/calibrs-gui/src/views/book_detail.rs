@@ -1,9 +1,10 @@
 use crate::app::{App, EditField, EditForm, Message, Route};
 use crate::theme;
+use crate::views::backdrop::backdrop;
 use crate::views::file_size;
 use calibrs_core::model::{Book, Format, ReadStatus};
 use iced::widget::{
-    Space, button, column, container, image, pick_list, row, scrollable, text, text_input,
+    Space, button, column, container, image, pick_list, row, scrollable, stack, text, text_input,
 };
 use iced::{Alignment, ContentFit, Element, Length};
 
@@ -193,14 +194,21 @@ pub fn view(app: &App) -> Element<'_, Message> {
         Some(form) => edit_form(form, book),
         None => details(app, book),
     };
-    scrollable(
-        row![
-            column![cover, Space::new()].spacing(0),
-            container(right).width(Length::Fill)
-        ]
-        .spacing(32)
-        .padding(24),
-    )
-    .height(Length::Fill)
+    let pages = match &app.backdrop {
+        Some((id, pages)) if *id == book.id => pages.as_slice(),
+        _ => &[],
+    };
+    stack![
+        backdrop(pages),
+        scrollable(
+            row![
+                column![cover, Space::new()].spacing(0),
+                container(right).padding(24).style(theme::details_card)
+            ]
+            .spacing(32)
+            .padding(24),
+        )
+        .height(Length::Fill)
+    ]
     .into()
 }

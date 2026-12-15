@@ -1,0 +1,166 @@
+//! Backdrop of the book detail page: blurred pages of the book, stretched to
+//! the full width and stacked one after another, slowly drifting upwards under
+//! a dark veil.
+
+use crate::theme;
+use iced::advanced::Renderer as _;
+use iced::advanced::image::{Handle, Image, Renderer as _};
+use iced::advanced::layout::{self, Layout};
+use iced::advanced::renderer::{self, Quad};
+use iced::advanced::widget::{Tree, tree};
+use iced::advanced::{Clipboard, Shell, Widget};
+use iced::gradient::Linear;
+use iced::{
+    Background, Color, Element, Event, Length, Rectangle, Renderer, Size, Theme, mouse, window,
+};
+use std::time::Instant;
+
+/// Drift speed, in pixels per second.
+const SPEED: f32 = 24.0;
+/// Opacity of the veil drawn over the pages (the details sit in a card).
+const VEIL: f32 = 0.7;
+/// Seconds for the pages to fade in once loaded.
+const FADE_IN: f32 = 1.2;
+
+/// A page to draw, with its size in pixels.
+#[derive(Debug, Clone)]
+pub struct Page {
+    pub handle: Handle,
+    pub size: Size,
+}
+
+pub struct Backdrop<'a> {
+    pages: &'a [Page],
+}
+
+pub fn backdrop(pages: &[Page]) -> Backdrop<'_> {
+    Backdrop { pages }
+}
+
+#[derive(Default)]
+struct State {
+    start: Option<Instant>,
+    /// Seconds since the pages appeared.
+    elapsed: f32,
+}
+
+impl<Message> Widget<Message, Theme, Renderer> for Backdrop<'_> {
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<State>()
+    }
+
+    fn state(&self) -> tree::State {
+        tree::State::new(State::default())
+    }
+
+    fn size(&self) -> Size<Length> {
+        Size::new(Length::Fill, Length::Fill)
+    }
+
+    fn layout(&mut self, _: &mut Tree, _: &Renderer, limits: &layout::Limits) -> layout::Node {
+        layout::Node::new(limits.max())
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        _: Layout<'_>,
+        _: mouse::Cursor,
+        _: &Renderer,
+        _: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        _: &Rectangle,
+    ) {
+        if self.pages.is_empty() {
+            return;
+        }
+        let state = tree.state.downcast_mut::<State>();
+        match event {
+            Event::Window(window::Event::RedrawRequested(now)) => {
+                let start = *state.start.get_or_insert(*now);
+                state.elapsed = now.saturating_duration_since(start).as_secs_f32();
+                shell.request_redraw();
+            }
+            _ if state.start.is_none() => shell.request_redraw(),
+            _ => {}
+        }
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut Renderer,
+        _: &Theme,
+        _: &renderer::Style,
+        layout: Layout<'_>,
+        _: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        if self.pages.is_empty() {
+            return;
+        }
+        let state = tree.state.downcast_ref::<State>();
+        let b = layout.bounds();
+        let Some(clip) = b.intersection(viewport) else {
+            return;
+        };
+        let fade = (state.elapsed / FADE_IN).min(1.0);
+        let fade = 1.0 - (1.0 - fade).powi(3);
+
+        renderer.with_layer(clip, |renderer| {
+            // Pages fill the width and follow each other, looping at the end.
+            let heights: Vec<f32> = self
+                .pages
+                .iter()
+                .map(|p| b.width * p.size.height / p.size.width.max(1.0))
+                .collect();
+            let cycle: f32 = heights.iter().sum();
+            let mut y = b.y - (state.elapsed * SPEED) % cycle;
+            let mut i = 0;
+            while y < b.y + b.height {
+                let h = heights[i % heights.len()];
+                if y + h > b.y {
+                    let mut image = Image::new(self.pages[i % self.pages.len()].handle.clone())
+                        .snap(false);
+                    image.opacity = fade;
+                    let dest = Rectangle::new(iced::Point::new(b.x, y), Size::new(b.width, h));
+                    renderer.draw_image(image, dest, dest);
+                }
+                y += h;
+                i += 1;
+            }
+        });
+
+        // Within a layer, quads are drawn before images: the veil needs its own
+        // layer to cover the pages.
+        renderer.with_layer(clip, |renderer| {
+            renderer.fill_quad(
+                Quad {
+                    bounds: b,
+                    ..Quad::default()
+                },
+                Color { a: VEIL, ..theme::BG },
+            );
+            // Blend into the toolbar at the top.
+            renderer.fill_quad(
+                Quad {
+                    bounds: Rectangle { height: 80.0, ..b },
+                    ..Quad::default()
+                },
+                Background::Gradient(
+                    Linear::new(std::f32::consts::PI)
+                        .add_stop(0.0, theme::BG)
+                        .add_stop(1.0, Color { a: 0.0, ..theme::BG })
+                        .into(),
+                ),
+            );
+        });
+    }
+}
+
+impl<'a, Message: 'a> From<Backdrop<'a>> for Element<'a, Message> {
+    fn from(b: Backdrop<'a>) -> Self {
+        Element::new(b)
+    }
+}

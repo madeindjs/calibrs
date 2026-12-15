@@ -1,7 +1,7 @@
 //! Application state, messages and update logic (Elm architecture).
 
 use crate::table::TableState;
-use crate::views::{self, grid::Card};
+use crate::views::{self, backdrop::Page, grid::Card};
 use calibrs_core::config::{Config, Paths};
 use calibrs_core::db::BookQuery;
 use calibrs_core::device::{self, Device, DeviceBook};
@@ -151,6 +151,8 @@ pub enum Message {
     DevicesChanged(Vec<Device>),
     DeviceBooksLoaded(PathBuf, Vec<DeviceBook>),
 
+    BackdropLoaded(Id, Vec<Page>),
+
     DismissStatus,
 }
 
@@ -282,6 +284,8 @@ pub struct App {
     pub series: Option<Series>,
     pub series_books: Vec<Card>,
     pub book: Option<Book>,
+    /// Blurred pages of the book shown in the detail page backdrop.
+    pub backdrop: Option<(Id, Vec<Page>)>,
     pub edit: Option<EditForm>,
     pub table: TableState,
 
@@ -333,6 +337,7 @@ impl App {
             series: None,
             series_books: Vec::new(),
             book: None,
+            backdrop: None,
             edit: None,
             table: TableState::default(),
             new_library: NewLibrary::default(),
@@ -648,7 +653,15 @@ impl App {
         {
             self.cards.clear();
         }
-        scroll
+        match (&self.route, &self.book) {
+            (Route::BookDetail(id), Some(book))
+                if book.id == *id && self.backdrop.as_ref().is_none_or(|(b, _)| b != id) =>
+            {
+                self.backdrop = None;
+                Task::batch([scroll, load_backdrop(book.id, book.path.clone())])
+            }
+            _ => scroll,
+        }
     }
 
     /// Read the books of a device in the background.
@@ -1285,6 +1298,11 @@ impl App {
                     self.reload();
                 }
             }
+            Message::BackdropLoaded(id, pages) => {
+                if self.route == Route::BookDetail(id) {
+                    self.backdrop = Some((id, pages));
+                }
+            }
             Message::DismissStatus => self.status = None,
         }
         Task::none()
@@ -1305,6 +1323,35 @@ impl App {
             .collect();
         Subscription::batch([devices, Subscription::run_with(roots, watch_stream)])
     }
+}
+
+/// Number of pages shown behind the book detail page.
+const BACKDROP_PAGES: usize = 12;
+
+/// Read and blur a few pages of a book in the background.
+fn load_backdrop(id: Id, path: PathBuf) -> Task<Message> {
+    Task::perform(
+        async move {
+            tokio::task::spawn_blocking(move || {
+                calibrs_core::pages::previews(&path, BACKDROP_PAGES).unwrap_or_else(|e| {
+                    tracing::debug!("no backdrop for {}: {e}", path.display());
+                    Vec::new()
+                })
+            })
+            .await
+            .unwrap_or_default()
+        },
+        move |previews| {
+            let pages = previews
+                .into_iter()
+                .map(|p| Page {
+                    size: iced::Size::new(p.width as f32, p.height as f32),
+                    handle: iced::widget::image::Handle::from_rgba(p.width, p.height, p.rgba),
+                })
+                .collect();
+            Message::BackdropLoaded(id, pages)
+        },
+    )
 }
 
 /// Poll the mounted volumes and report when the set of connected devices changes.

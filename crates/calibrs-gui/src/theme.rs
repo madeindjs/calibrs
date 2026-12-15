@@ -45,6 +45,24 @@ pub fn panel(_: &Theme) -> container::Style {
     }
 }
 
+/// Card that keeps the book details readable over the page backdrop.
+pub fn details_card(_: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Color { a: 0.92, ..BG }.into()),
+        border: Border {
+            color: Color::from_rgba(1.0, 1.0, 1.0, 0.06),
+            width: 1.0,
+            radius: 12.0.into(),
+        },
+        shadow: Shadow {
+            color: Color::from_rgba(0.0, 0.0, 0.0, 0.4),
+            offset: Vector::new(0.0, 8.0),
+            blur_radius: 24.0,
+        },
+        ..Default::default()
+    }
+}
+
 pub fn placeholder_cover(_: &Theme) -> container::Style {
     container::Style {
         background: Some(Background::Color(color!(0x34343c))),

@@ -1,5 +1,6 @@
 //! View functions: each renders a part of the window from `&App`.
 
+pub mod backdrop;
 pub mod book_detail;
 pub mod book_fx;
 pub mod fan;

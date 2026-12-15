@@ -18,6 +18,41 @@ pub const PADDING: f32 = 20.0;
 pub const TEXT_HEIGHT: f32 = 58.0;
 pub const CARD_PADDING: f32 = 6.0;
 const BUFFER_ROWS: usize = 2;
+/// Time one card takes to slide into place.
+pub const CARD_REVEAL: f32 = 0.32;
+/// Delay between two consecutive cards of the cascade.
+pub const REVEAL_STAGGER: f32 = 0.04;
+/// Cards past this index appear together with it, so a long list is not slow to show.
+pub const REVEAL_MAX_INDEX: usize = 14;
+const REVEAL_RISE: f32 = 36.0;
+
+/// Slide card `index` up into place `elapsed` seconds after the screen opened.
+/// Until its turn comes, an empty slot of the same size is shown.
+pub fn reveal<'a>(
+    card: Element<'a, Message>,
+    index: usize,
+    elapsed: f32,
+    card_width: f32,
+) -> Element<'a, Message> {
+    if !elapsed.is_finite() {
+        return card;
+    }
+    let delay = index.min(REVEAL_MAX_INDEX) as f32 * REVEAL_STAGGER;
+    let t = ((elapsed - delay) / CARD_REVEAL).clamp(0.0, 1.0);
+    if t <= 0.0 {
+        return Space::new()
+            .width(card_width + CARD_PADDING * 2.0)
+            .height(card_height(card_width))
+            .into();
+    }
+    let eased = 1.0 - (1.0 - t).powi(3);
+    container(card)
+        .padding(Padding {
+            top: (1.0 - eased) * REVEAL_RISE,
+            ..Padding::ZERO
+        })
+        .into()
+}
 
 /// Everything needed to draw one card.
 #[derive(Debug, Clone)]
@@ -281,14 +316,22 @@ fn context_menu(items: &[(String, Message)]) -> Element<'_, Message> {
 }
 
 /// The scrollable, virtualized grid.
-pub fn view<'a>(cards: &'a [Card], card_width: f32, scroll_y: f32) -> Element<'a, Message> {
+pub fn view<'a>(
+    cards: &'a [Card],
+    card_width: f32,
+    scroll_y: f32,
+    elapsed: f32,
+) -> Element<'a, Message> {
     responsive(move |size| {
         let w = window(size.width, size.height, card_width, cards.len(), scroll_y);
         let mut rows = column![Space::new().height(w.top_space)].spacing(0);
         for r in w.first_row..w.last_row {
             let start = r * w.columns;
             let end = (start + w.columns).min(cards.len());
-            let items = cards[start..end].iter().map(|c| card_view(c, card_width));
+            let items = cards[start..end]
+                .iter()
+                .enumerate()
+                .map(|(i, c)| reveal(card_view(c, card_width), start + i, elapsed, card_width));
             rows = rows.push(
                 container(row(items).spacing(SPACING).align_y(Alignment::Start))
                     .height(w.row_height)

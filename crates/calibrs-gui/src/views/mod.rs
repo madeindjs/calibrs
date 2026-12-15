@@ -55,12 +55,13 @@ pub fn view(app: &App) -> Element<'_, Message> {
     }
 }
 
-/// Slide the new screen up and fade it in while `app.anim` goes from 0 to 1.
+/// Slide a screen without cards up and fade it in (card screens reveal card by card).
 fn transition<'a>(app: &App, content: Element<'a, Message>) -> Element<'a, Message> {
-    if app.anim >= 1.0 {
+    let cards = app.route.is_grid() || matches!(app.route, Route::SeriesDetail(_));
+    if cards || app.anim_elapsed >= crate::app::PAGE_FADE {
         return content;
     }
-    let eased = 1.0 - (1.0 - app.anim).powi(3);
+    let eased = 1.0 - (1.0 - app.anim_elapsed / crate::app::PAGE_FADE).powi(3);
     stack![
         container(content)
             .padding(Padding {
@@ -81,9 +82,9 @@ fn main_content(app: &App) -> Element<'_, Message> {
     match &app.route {
         Route::Device(_) if app.cards.is_empty() => device_empty_state(app),
         _ if app.cards.is_empty() && (app.searching() || app.route.is_grid()) => empty_state(app),
-        _ if app.searching() => grid::view(&app.cards, app.config.card_width, app.scroll_y),
+        _ if app.searching() => grid::view(&app.cards, app.config.card_width, app.scroll_y, app.anim_elapsed),
         Route::Home | Route::Kind(_) | Route::Device(_) => {
-            grid::view(&app.cards, app.config.card_width, app.scroll_y)
+            grid::view(&app.cards, app.config.card_width, app.scroll_y, app.anim_elapsed)
         }
         Route::Table => table::view(app),
         Route::SeriesDetail(_) => series_detail::view(app),

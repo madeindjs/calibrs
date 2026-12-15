@@ -45,8 +45,11 @@ impl Route {
     }
 }
 
-/// How long the transition between two screens lasts.
-const ANIMATION: Duration = Duration::from_millis(280);
+/// How long the fade of a screen without cards (detail pages) lasts.
+pub const PAGE_FADE: f32 = 0.28;
+/// Total time of the transition: the cascade of the last card must have ended.
+pub const ANIMATION_TOTAL: f32 = crate::views::grid::CARD_REVEAL
+    + crate::views::grid::REVEAL_STAGGER * crate::views::grid::REVEAL_MAX_INDEX as f32;
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -232,7 +235,8 @@ pub struct App {
     pub libraries: Vec<Library>,
     pub route: Route,
     /// Progress of the screen transition, from 0 to 1 (1 = finished).
-    pub anim: f32,
+    /// Seconds since the last navigation (infinite when idle).
+    pub anim_elapsed: f32,
     anim_start: Option<Instant>,
     /// The "⋮" menu is open.
     pub menu_open: bool,
@@ -287,7 +291,7 @@ impl App {
             db,
             libraries: Vec::new(),
             route: Route::Home,
-            anim: 1.0,
+            anim_elapsed: f32::INFINITY,
             anim_start: None,
             menu_open: false,
             search: String::new(),
@@ -573,7 +577,7 @@ impl App {
 
     fn navigate(&mut self, route: Route) -> Task<Message> {
         if route != self.route {
-            self.anim = 0.0;
+            self.anim_elapsed = 0.0;
             self.anim_start = None;
         }
         self.route = route;
@@ -699,8 +703,12 @@ impl App {
             Message::Navigate(route) => return self.navigate(route),
             Message::Frame(now) => {
                 let start = *self.anim_start.get_or_insert(now);
-                let t = now.saturating_duration_since(start).as_secs_f32() / ANIMATION.as_secs_f32();
-                self.anim = t.clamp(0.0, 1.0);
+                let elapsed = now.saturating_duration_since(start).as_secs_f32();
+                self.anim_elapsed = if elapsed >= ANIMATION_TOTAL {
+                    f32::INFINITY
+                } else {
+                    elapsed
+                };
             }
             Message::MenuToggle(open) => self.menu_open = open,
             Message::Scrolled(viewport) => self.scroll_y = viewport.absolute_offset().y,
@@ -1229,7 +1237,7 @@ impl App {
 
     pub fn subscription(&self) -> Subscription<Message> {
         let mut devices = Subscription::run(device_stream);
-        if self.anim < 1.0 {
+        if self.anim_elapsed.is_finite() {
             devices = Subscription::batch([devices, iced::window::frames().map(Message::Frame)]);
         }
         if !self.config.watch || self.libraries.is_empty() {

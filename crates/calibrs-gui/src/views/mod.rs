@@ -2,6 +2,7 @@
 
 pub mod book_detail;
 pub mod book_fx;
+pub mod fan;
 pub mod grid;
 pub mod series_detail;
 pub mod settings;
@@ -82,10 +83,18 @@ fn main_content(app: &App) -> Element<'_, Message> {
     match &app.route {
         Route::Device(_) if app.cards.is_empty() => device_empty_state(app),
         _ if app.cards.is_empty() && (app.searching() || app.route.is_grid()) => empty_state(app),
-        _ if app.searching() => grid::view(&app.cards, app.config.card_width, app.scroll_y, app.anim_elapsed),
-        Route::Home | Route::Kind(_) | Route::Device(_) => {
-            grid::view(&app.cards, app.config.card_width, app.scroll_y, app.anim_elapsed)
-        }
+        _ if app.searching() => grid::view(
+            &app.cards,
+            app.config.card_width,
+            app.scroll_y,
+            app.anim_elapsed,
+        ),
+        Route::Home | Route::Kind(_) | Route::Device(_) => grid::view(
+            &app.cards,
+            app.config.card_width,
+            app.scroll_y,
+            app.anim_elapsed,
+        ),
         Route::Table => table::view(app),
         Route::SeriesDetail(_) => series_detail::view(app),
         Route::BookDetail(_) => book_detail::view(app),

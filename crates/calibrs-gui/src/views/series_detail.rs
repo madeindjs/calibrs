@@ -91,12 +91,10 @@ pub fn view(app: &App) -> Element<'_, Message> {
     }
 
     let header = row![cover, info.width(Length::Fill)].spacing(28);
-    let volumes = Row::with_children(
-        app.series_books.iter().enumerate().map(|(i, c)| {
-            let width = app.config.card_width;
-            grid::reveal(grid::card_view(c, width), i, app.anim_elapsed, width)
-        }),
-    )
+    let volumes = Row::with_children(app.series_books.iter().enumerate().map(|(i, c)| {
+        let width = app.config.card_width;
+        grid::reveal(c, i, app.anim_elapsed, width)
+    }))
     .spacing(SPACING)
     .wrap()
     .vertical_spacing(SPACING);

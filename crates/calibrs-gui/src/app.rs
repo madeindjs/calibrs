@@ -48,7 +48,7 @@ impl Route {
 /// How long the fade of a screen without cards (detail pages) lasts.
 pub const PAGE_FADE: f32 = 0.28;
 /// Total time of the transition: the cascade of the last card must have ended.
-pub const ANIMATION_TOTAL: f32 = crate::views::grid::CARD_REVEAL
+pub const ANIMATION_TOTAL: f32 = crate::views::grid::PILE_REVEAL
     + crate::views::grid::REVEAL_STAGGER * crate::views::grid::REVEAL_MAX_INDEX as f32;
 
 #[derive(Debug, Clone)]

@@ -4,10 +4,11 @@
 use crate::app::Message;
 use crate::theme;
 use crate::views::book_fx::book;
+use crate::views::fan::{Layer, fan};
 use iced::widget::{
     Space, button, column, container, hover, image, responsive, row, scrollable, stack, text,
 };
-use iced::{Alignment, Element, Length, Padding};
+use iced::{Alignment, Element, Length, Padding, Size, Vector};
 use iced_aw::ContextMenu;
 use std::path::PathBuf;
 
@@ -20,41 +21,66 @@ pub const CARD_PADDING: f32 = 6.0;
 const BUFFER_ROWS: usize = 2;
 /// Time one card takes to slide into place.
 pub const CARD_REVEAL: f32 = 0.32;
+/// Time the covers of a pile take to fan out (the whole pile keeps animating after it landed).
+pub const PILE_REVEAL: f32 = 0.9;
 /// Delay between two consecutive cards of the cascade.
 pub const REVEAL_STAGGER: f32 = 0.04;
 /// Cards past this index appear together with it, so a long list is not slow to show.
 pub const REVEAL_MAX_INDEX: usize = 14;
 const REVEAL_RISE: f32 = 36.0;
 
-/// Slide card `index` up into place `elapsed` seconds after the screen opened.
-/// Until its turn comes, an empty slot of the same size is shown.
+/// Seconds elapsed for card `index` since its turn came (0 before it).
+fn reveal_time(index: usize, elapsed: f32) -> f32 {
+    if !elapsed.is_finite() {
+        return f32::INFINITY;
+    }
+    let delay = index.min(REVEAL_MAX_INDEX) as f32 * REVEAL_STAGGER;
+    (elapsed - delay).max(0.0)
+}
+
+fn ease_out(t: f32) -> f32 {
+    1.0 - (1.0 - t).powi(3)
+}
+
+/// Ease with a small overshoot: the value goes past 1 then settles back.
+fn ease_out_back(t: f32) -> f32 {
+    const C: f32 = 2.2;
+    1.0 + (C + 1.0) * (t - 1.0).powi(3) + C * (t - 1.0).powi(2)
+}
+
+/// Card `index` slides up into place `elapsed` seconds after the screen opened.
+/// Until its turn comes, an empty slot of the same size is shown. The covers of
+/// a pile then fan out one after the other.
 pub fn reveal<'a>(
-    card: Element<'a, Message>,
+    card: &'a Card,
     index: usize,
     elapsed: f32,
     card_width: f32,
 ) -> Element<'a, Message> {
-    if !elapsed.is_finite() {
-        return card;
+    let time = reveal_time(index, elapsed);
+    let total = if card.pile.is_some() {
+        PILE_REVEAL
+    } else {
+        CARD_REVEAL
+    };
+    if time >= total {
+        return card_view(card, card_width, f32::INFINITY);
     }
-    let delay = index.min(REVEAL_MAX_INDEX) as f32 * REVEAL_STAGGER;
-    let t = ((elapsed - delay) / CARD_REVEAL).clamp(0.0, 1.0);
-    if t <= 0.0 {
+    if time <= 0.0 {
         return Space::new()
             .width(card_width + CARD_PADDING * 2.0)
             .height(card_height(card_width))
             .into();
     }
-    let eased = 1.0 - (1.0 - t).powi(3);
-    container(card)
+    let t = (time / CARD_REVEAL).min(1.0);
+    container(card_view(card, card_width, time))
         .padding(Padding {
-            top: (1.0 - eased) * REVEAL_RISE,
+            top: (1.0 - ease_out(t)) * REVEAL_RISE,
             ..Padding::ZERO
         })
         .into()
 }
 
-/// Everything needed to draw one card.
 #[derive(Debug, Clone)]
 pub struct Card {
     pub title: String,
@@ -119,49 +145,72 @@ const PILE_FRONT: f32 = 0.86;
 /// Offset between two stacked covers, as a share of the card.
 const PILE_STEP: f32 = 0.07;
 
-/// Covers laid on top of each other: the main one in front, two others peeking out behind.
-fn pile<'a>(card: &'a Card, backs: &'a [PathBuf], width: f32) -> Element<'a, Message> {
+/// Covers laid on top of each other: the main one in front, two others peeking out
+/// behind. They fan out one after the other when the pile appears (`time` seconds
+/// after its turn came), and spread a little further under the cursor.
+fn pile<'a>(card: &'a Card, backs: &'a [PathBuf], width: f32, time: f32) -> Element<'a, Message> {
     let height = width * 1.5;
     let (fw, fh) = (width * PILE_FRONT, height * PILE_FRONT);
-    let mut layers = stack![Space::new().width(width).height(height)]
-        .width(width)
-        .height(height);
+    let mut layers = Vec::with_capacity(3);
     // Farthest cover first so that nearer ones are drawn over it.
     for k in (1..=2usize).rev() {
-        let padding = Padding {
+        // Every cover has its own entrance: the middle one sweeps in from the right, the
+        // last one rises from below, each a little later than the one before and landing
+        // with a bounce.
+        let local = ((time - 0.08 - 0.12 * k as f32) / 0.55).clamp(0.0, 1.0);
+        let pop = 1.0 - ease_out_back(local);
+        let entrance = if k == 1 {
+            Vector::new(width * 0.5 * pop, 0.0)
+        } else {
+            Vector::new(-width * 0.1 * pop, height * 0.3 * pop)
+        };
+        // Farther covers tilt less and lag behind, so the pile does not move as a block.
+        let (strength, stiffness) = if k == 1 { (0.7, 10.0) } else { (0.45, 6.5) };
+        let sheet: Element<'a, Message> = match backs.get(k - 1) {
+            Some(path) => book(
+                Some(image::Handle::from_path(path)),
+                Space::new().width(fw).height(fh),
+            )
+            .strength(strength)
+            .stiffness(stiffness)
+            .into(),
+            None => book(
+                None,
+                container(Space::new())
+                    .width(fw)
+                    .height(fh)
+                    .style(theme::placeholder_cover),
+            )
+            .strength(strength)
+            .stiffness(stiffness)
+            .into(),
+        };
+        let placed = container(sheet).padding(Padding {
             left: width * PILE_STEP * k as f32,
             top: height * PILE_STEP * (2 - k) as f32,
             ..Padding::ZERO
-        };
-        let sheet: Element<'a, Message> = match backs.get(k - 1) {
-            Some(path) => image(image::Handle::from_path(path))
-                .width(fw)
-                .height(fh)
-                .content_fit(iced::ContentFit::Cover)
-                .border_radius(6.0)
-                .into(),
-            None => container(Space::new())
-                .width(fw)
-                .height(fh)
-                .style(theme::placeholder_cover)
-                .into(),
-        };
-        layers = layers.push(container(sheet).padding(padding));
+        });
+        layers.push(Layer {
+            content: placed.into(),
+            entrance,
+            hover: Vector::new(3.0 * k as f32, -3.0 * k as f32),
+        });
     }
-    let front = single_cover(card, fw);
-    layers
-        .push(
-            container(front)
-                .width(width)
-                .height(height)
-                .align_bottom(Length::Fill),
-        )
-        .into()
+    layers.push(Layer {
+        content: container(single_cover(card, fw))
+            .width(width)
+            .height(height)
+            .align_bottom(Length::Fill)
+            .into(),
+        entrance: Vector::ZERO,
+        hover: Vector::ZERO,
+    });
+    fan(layers, Size::new(width, height)).into()
 }
 
-fn cover<'a>(card: &'a Card, width: f32) -> Element<'a, Message> {
+fn cover<'a>(card: &'a Card, width: f32, time: f32) -> Element<'a, Message> {
     match &card.pile {
-        Some(backs) => pile(card, backs, width),
+        Some(backs) => pile(card, backs, width, time),
         None => single_cover(card, width),
     }
 }
@@ -271,7 +320,8 @@ fn initials(title: &str) -> String {
         .to_uppercase()
 }
 
-pub fn card_view<'a>(card: &'a Card, width: f32) -> Element<'a, Message> {
+/// A card; `time` is the seconds since its reveal started (infinite = settled).
+pub fn card_view<'a>(card: &'a Card, width: f32, time: f32) -> Element<'a, Message> {
     let mut info = column![container(text(&card.title).size(13)).height(34).clip(true)].spacing(2);
     if let Some(sub) = &card.subtitle {
         info = info.push(
@@ -282,7 +332,7 @@ pub fn card_view<'a>(card: &'a Card, width: f32) -> Element<'a, Message> {
     }
     let card_button = button(
         column![
-            cover(card, width),
+            cover(card, width, time),
             info.width(width).height(TEXT_HEIGHT - 8.0)
         ]
         .spacing(8),
@@ -331,7 +381,7 @@ pub fn view<'a>(
             let items = cards[start..end]
                 .iter()
                 .enumerate()
-                .map(|(i, c)| reveal(card_view(c, card_width), start + i, elapsed, card_width));
+                .map(|(i, c)| reveal(c, start + i, elapsed, card_width));
             rows = rows.push(
                 container(row(items).spacing(SPACING).align_y(Alignment::Start))
                     .height(w.row_height)

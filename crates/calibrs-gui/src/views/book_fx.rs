@@ -35,6 +35,24 @@ pub struct BookFx<'a, Message> {
     cover: Option<image::Handle>,
     /// Everything else (badges, progress...), drawn flat on top.
     content: Element<'a, Message>,
+    /// Share of the full tilt and lift.
+    strength: f32,
+    /// How fast the tilt follows the cursor (higher = snappier).
+    stiffness: f32,
+}
+
+impl<Message> BookFx<'_, Message> {
+    /// Tilt and lift less (below 1) or more than a single book.
+    pub fn strength(mut self, strength: f32) -> Self {
+        self.strength = strength;
+        self
+    }
+
+    /// Lower values make the cover lag behind the cursor.
+    pub fn stiffness(mut self, stiffness: f32) -> Self {
+        self.stiffness = stiffness;
+        self
+    }
 }
 
 pub fn book<'a, Message>(
@@ -44,6 +62,8 @@ pub fn book<'a, Message>(
     BookFx {
         cover,
         content: content.into(),
+        strength: 1.0,
+        stiffness: STIFFNESS,
     }
 }
 
@@ -168,7 +188,7 @@ impl<Message> Widget<Message, Theme, Renderer> for BookFx<'_, Message> {
                 .last_frame
                 .map_or(1.0 / 60.0, |p| now.duration_since(p).as_secs_f32())
                 .min(0.05);
-            let k = 1.0 - (-STIFFNESS * dt).exp();
+            let k = 1.0 - (-self.stiffness * dt).exp();
             let tt = if state.hovered { 1.0 } else { 0.0 };
             state.nx += (state.target.0 - state.nx) * k;
             state.ny += (state.target.1 - state.ny) * k;
@@ -208,8 +228,9 @@ impl<Message> Widget<Message, Theme, Renderer> for BookFx<'_, Message> {
         let s = tree.state.downcast_ref::<State>();
         let b = layout.bounds();
         let t = s.t.clamp(0.0, 1.0);
-        let lift = Vector::new(0.0, -LIFT * t);
-        let pose = Pose::new(b, s.nx * t, s.ny * t, t, lift);
+        let lift = Vector::new(0.0, -LIFT * t * self.strength);
+        let tilt = t * self.strength;
+        let pose = Pose::new(b, s.nx * tilt, s.ny * tilt, t, lift);
 
         match &self.cover {
             Some(handle) => draw_cover(renderer, handle, &pose),

@@ -519,7 +519,8 @@ impl Db {
 
     /// Up to `limit` cover paths of the books in a scope, for the home piles.
     pub fn sample_covers(&self, scope: Scope, limit: usize) -> Result<Vec<PathBuf>> {
-        let mut sql = String::from("SELECT b.cover_path FROM books b WHERE b.cover_path IS NOT NULL");
+        let mut sql =
+            String::from("SELECT b.cover_path FROM books b WHERE b.cover_path IS NOT NULL");
         let mut args: Vec<Value> = Vec::new();
         if let Some((cond, v)) = scope.condition("b.library_id") {
             sql.push_str(&format!(" AND {cond}"));
@@ -768,9 +769,15 @@ mod tests {
             .unwrap();
         assert_eq!(alone.len(), 1);
         assert_eq!(alone[0].title, "B");
-        let covers = db.sample_covers(Scope::Kind(LibraryKind::Books), 3).unwrap();
+        let covers = db
+            .sample_covers(Scope::Kind(LibraryKind::Books), 3)
+            .unwrap();
         assert_eq!(covers, vec![PathBuf::from("/c/a.jpg")]);
-        assert!(db.sample_covers(Scope::Kind(LibraryKind::Manga), 3).unwrap().is_empty());
+        assert!(
+            db.sample_covers(Scope::Kind(LibraryKind::Manga), 3)
+                .unwrap()
+                .is_empty()
+        );
         let series = db.series_list(Scope::All, None, SortBy::Title).unwrap();
         assert_eq!(db.series_covers(series[0].id, 3).unwrap().len(), 1);
     }

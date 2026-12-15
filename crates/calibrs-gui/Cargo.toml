@@ -17,6 +17,15 @@ iced_aw = { version = "0.14", default-features = false, features = ["context_men
 tracing = "0.1"
 tokio = { version = "1", features = ["sync", "time"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+# Built-in EPUB reader: the system webview as a child view. Pinned, it is young.
+iced_wry = "=0.1.0"
+wry = "0.55"
+include_dir = "0.7"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3"
 
 [lints]
 workspace = true

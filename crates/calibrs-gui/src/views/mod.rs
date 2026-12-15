@@ -5,6 +5,7 @@ pub mod book_detail;
 pub mod book_fx;
 pub mod fan;
 pub mod grid;
+pub mod reader;
 pub mod send_dialog;
 pub mod series_detail;
 pub mod settings;
@@ -37,6 +38,8 @@ pub fn view(app: &App) -> Element<'_, Message> {
         None => body.into(),
     };
     match &app.status {
+        // The reader shows it in its own bar: the webview would cover the toast.
+        Some(_) if matches!(app.route, Route::Reader(_)) => body,
         Some(status) => stack![
             body,
             container(
@@ -66,7 +69,9 @@ pub fn view(app: &App) -> Element<'_, Message> {
 /// Slide a screen without cards up and fade it in (card screens reveal card by card).
 fn transition<'a>(app: &App, content: Element<'a, Message>) -> Element<'a, Message> {
     let cards = app.route.is_grid() || matches!(app.route, Route::SeriesDetail(_));
-    if cards || app.anim_elapsed >= crate::app::PAGE_FADE {
+    // Sliding the native webview would make it jitter.
+    let native = matches!(app.route, Route::Reader(_));
+    if cards || native || app.anim_elapsed >= crate::app::PAGE_FADE {
         return content;
     }
     let eased = 1.0 - (1.0 - app.anim_elapsed / crate::app::PAGE_FADE).powi(3);
@@ -112,6 +117,7 @@ fn main_content(app: &App) -> Element<'_, Message> {
         Route::SeriesDetail(_) => hover_backdrop(app, series_detail::view(app)),
         Route::BookDetail(_) => book_detail::view(app),
         Route::Settings => settings::view(app),
+        Route::Reader(_) => reader::view(app),
     }
 }
 

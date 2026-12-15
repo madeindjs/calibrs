@@ -594,6 +594,29 @@ impl Db {
         Ok(())
     }
 
+    /// Remember where the built-in reader is in a book (EPUB CFI, share read).
+    pub fn set_reading_position(&self, book_id: Id, cfi: &str, fraction: f64) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO reading_positions (book_id, cfi, fraction) VALUES (?1, ?2, ?3)
+             ON CONFLICT (book_id) DO UPDATE SET
+                cfi = excluded.cfi, fraction = excluded.fraction, updated_at = unixepoch()",
+            params![book_id, cfi, fraction.clamp(0.0, 1.0)],
+        )?;
+        Ok(())
+    }
+
+    /// Where the built-in reader left a book, if it was ever opened there.
+    pub fn reading_position(&self, book_id: Id) -> Result<Option<(String, f64)>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT cfi, fraction FROM reading_positions WHERE book_id = ?1",
+                [book_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?)
+    }
+
     pub fn set_series_read_status(&self, series_id: Id, status: ReadStatus) -> Result<()> {
         self.conn.execute(
             "UPDATE books SET read_status = ?2 WHERE series_id = ?1",
@@ -908,6 +931,27 @@ mod tests {
         let b = db.book(id1).unwrap();
         assert_eq!(b.title, "New");
         assert_eq!(b.read_status, ReadStatus::Read, "rescan keeps read status");
+    }
+
+    #[test]
+    fn reading_position_survives_rescan_and_follows_deletion() {
+        let (db, lib) = db_with_lib(LibraryKind::Books);
+        let id = db
+            .upsert_book(&new_book(lib, "/lib/a.epub", "A", None, None))
+            .unwrap();
+        assert_eq!(db.reading_position(id).unwrap(), None);
+        db.set_reading_position(id, "epubcfi(/6/4!/4/2)", 0.1)
+            .unwrap();
+        db.set_reading_position(id, "epubcfi(/6/8!/4/2)", 0.4)
+            .unwrap();
+        db.upsert_book(&new_book(lib, "/lib/a.epub", "A", None, None))
+            .unwrap();
+        assert_eq!(
+            db.reading_position(id).unwrap(),
+            Some(("epubcfi(/6/8!/4/2)".to_owned(), 0.4))
+        );
+        db.delete_book_by_path(Path::new("/lib/a.epub")).unwrap();
+        assert_eq!(db.reading_position(id).unwrap(), None);
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! Application paths and user configuration (TOML).
 
 use crate::device::ComicProfile;
-use crate::model::{PageBackground, SortBy};
+use crate::model::{EpubReader, PageBackground, SortBy};
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -46,6 +46,8 @@ pub struct Config {
     /// `{}` is replaced by the file path; without it the path is appended.
     /// Formats without an entry use the system default application.
     pub readers: BTreeMap<String, String>,
+    /// Whether EPUBs open in the built-in reader or in `readers`.
+    pub epub_reader: EpubReader,
     /// Width of the cover cards in the grid, in logical pixels.
     pub card_width: f32,
     /// Order of the books and series in the grid.
@@ -69,6 +71,7 @@ impl Default for Config {
     fn default() -> Self {
         Config {
             readers: BTreeMap::new(),
+            epub_reader: EpubReader::Builtin,
             card_width: 170.0,
             sort: SortBy::Title,
             page_background: PageBackground::Scrolling,
@@ -119,6 +122,7 @@ mod tests {
         let path = dir.path().join("a/config.toml");
         let mut c = Config {
             card_width: 200.0,
+            epub_reader: EpubReader::External,
             ..Default::default()
         };
         c.readers.insert("cbz".into(), "mcomix {}".into());
@@ -140,5 +144,8 @@ mod tests {
         let c: Config = toml::from_str("[readers]\nepub = \"foliate\"").unwrap();
         assert_eq!(c.readers["epub"], "foliate");
         assert_eq!(c.card_width, Config::default().card_width);
+        assert_eq!(c.epub_reader, EpubReader::Builtin);
+        let c: Config = toml::from_str("epub_reader = \"external\"").unwrap();
+        assert_eq!(c.epub_reader, EpubReader::External);
     }
 }

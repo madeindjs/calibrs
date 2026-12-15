@@ -19,7 +19,8 @@ opposite stance:
 - The SQLite database is **not** a library of record. It only stores the list of
   library folders (several can be added, e.g. one for books and one for comics or
   manga) plus a rebuildable cache (index, cover thumbnails). Delete it and a rescan
-  gives back everything.
+  gives back everything except your reading state (read status, where you stopped
+  in a book), which is kept there only.
 
 ## Goals
 
@@ -36,9 +37,9 @@ opposite stance:
   Kaleido screens, packaged as a fixed-layout EPUB, then converted the same way
   (right-to-left for manga libraries).
 
-Out of scope: calibrs is about **library management only**. It has no built-in
-reader or editor; books open in the system default application, or in a command
-you configure per format.
+Out of scope: calibrs is about **library management first**. EPUBs can be read in
+a built-in reader; other formats open in the system default application, or in a
+command you configure per format. There is no built-in editor.
 
 ## Features
 
@@ -53,6 +54,11 @@ you configure per format.
   (atomic rewrite, everything else in the archive is left untouched).
 - **File organization** per library with a path format.
 - **Automatic rescans** when files change (can be turned off).
+- **Built-in EPUB reader**: [foliate-js](https://github.com/johnfactotum/foliate-js)
+  in the system webview (WebKit on macOS and Linux, WebView2 on Windows). It
+  resumes where you stopped and marks the book as read at the end. Turn pages with
+  the arrow keys or the bottom bar; Esc goes back. *Settings → Readers* switches
+  EPUBs back to an external application.
 
 ## Usage
 
@@ -90,6 +96,7 @@ Set `CALIBRS_HOME` to keep everything in a single folder.
 card_width = 170.0
 watch = true
 page_background = "scrolling" # or "still", "off"
+epub_reader = "builtin"       # or "external" to use [readers] / the system default
 
 [readers]
 cbz = "mcomix {}"
@@ -106,7 +113,9 @@ cargo clippy --all-targets
 The workspace has two crates:
 
 - `crates/calibrs-core`: database, scanner, metadata extractors, launcher. No GUI dependencies.
-- `crates/calibrs-gui`: the [iced](https://iced.rs) application.
+- `crates/calibrs-gui`: the [iced](https://iced.rs) application. The EPUB reader
+  page lives in `crates/calibrs-gui/assets/reader/`, with a vendored subset of
+  foliate-js (MIT; see `VENDOR.md` there).
 
 CBR support uses the `unrar` crate, which bundles the (non-free) unrar C++ library.
 Build without it with `cargo build --no-default-features -p calibrs-core`.

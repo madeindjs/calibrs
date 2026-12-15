@@ -1,5 +1,6 @@
 mod app;
 mod dock;
+mod reader;
 mod table;
 mod theme;
 mod views;

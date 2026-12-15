@@ -1,4 +1,4 @@
-//! Open books in external applications (no built-in reader).
+//! Open books in external applications (see `Config::epub_reader` for the built-in one).
 
 use crate::config::Config;
 use crate::model::Format;
@@ -78,6 +78,11 @@ pub fn open_book(path: &Path, config: &Config) -> Result<()> {
         }
         None => Ok(open::that_detached(path)?),
     }
+}
+
+/// Open a web link (from inside a book) in the default browser.
+pub fn open_link(url: &str) -> Result<()> {
+    Ok(open::that_detached(url)?)
 }
 
 /// Open the folder containing `path` in the file manager.

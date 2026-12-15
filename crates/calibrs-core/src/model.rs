@@ -316,6 +316,30 @@ impl fmt::Display for PageBackground {
     }
 }
 
+/// Where EPUB books open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EpubReader {
+    /// Inside calibrs (foliate-js in the system webview).
+    #[default]
+    Builtin,
+    /// The configured command, or the system default application.
+    External,
+}
+
+impl EpubReader {
+    pub const ALL: &'static [EpubReader] = &[EpubReader::Builtin, EpubReader::External];
+}
+
+impl fmt::Display for EpubReader {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            EpubReader::Builtin => "Built-in",
+            EpubReader::External => "External",
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

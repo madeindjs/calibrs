@@ -2,7 +2,7 @@ use crate::app::{App, EditField, EditForm, Message, Route};
 use crate::theme;
 use crate::views::backdrop::backdrop;
 use crate::views::file_size;
-use calibrs_core::model::{Book, Format, ReadStatus};
+use calibrs_core::model::{Book, EpubReader, Format, ReadStatus};
 use iced::widget::{
     Space, button, column, container, image, pick_list, row, scrollable, stack, text, text_input,
 };
@@ -104,8 +104,14 @@ fn details<'a>(app: &App, book: &'a Book) -> Element<'a, Message> {
         title = title.push(row(authors).spacing(4));
     }
 
+    // Resume where the built-in reader left the book.
+    let builtin = book.format == Format::Epub && app.config.epub_reader == EpubReader::Builtin;
+    let read_label = match app.book_progress {
+        Some(f) if builtin && f > 0.0 && f < 0.99 => format!("▶  Continue ({:.0}%)", f * 100.0),
+        _ => "▶  Read".to_owned(),
+    };
     let mut actions = row![
-        button(text("▶  Read"))
+        button(text(read_label))
             .on_press(Message::OpenBook(book.id))
             .padding([8, 22])
             .style(theme::primary),

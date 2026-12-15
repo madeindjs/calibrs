@@ -1,6 +1,6 @@
 use crate::app::{App, Message};
 use crate::theme;
-use calibrs_core::model::{Format, LibraryKind, PageBackground, SortBy};
+use calibrs_core::model::{EpubReader, Format, LibraryKind, PageBackground, SortBy};
 use iced::widget::{
     Space, button, column, container, pick_list, row, scrollable, slider, text, text_input, toggler,
 };
@@ -153,7 +153,7 @@ fn libraries(app: &App) -> Element<'_, Message> {
 
 fn readers(app: &App) -> Element<'_, Message> {
     let mut col = column![
-        text("Command used to open each format. Leave empty to use the system default application. `{}` is replaced by the file path.")
+        text("EPUBs can open in the built-in reader. Otherwise each format opens with the command below, or the system default application when it is empty. `{}` is replaced by the file path.")
             .size(12)
             .color(theme::MUTED)
     ]
@@ -165,17 +165,29 @@ fn readers(app: &App) -> Element<'_, Message> {
             .get(format.as_str())
             .map(String::as_str)
             .unwrap_or("");
-        col = col.push(
-            row![
-                text(format.label()).width(60),
+        let mut line = row![text(format.label()).width(60)]
+            .spacing(10)
+            .align_y(Alignment::Center);
+        let builtin = *format == Format::Epub && app.config.epub_reader == EpubReader::Builtin;
+        if *format == Format::Epub {
+            line = line.push(
+                pick_list(
+                    EpubReader::ALL,
+                    Some(app.config.epub_reader),
+                    Message::EpubReaderChanged,
+                )
+                .padding(8),
+            );
+        }
+        if !builtin {
+            line = line.push(
                 text_input("system default", value)
                     .on_input(move |v| Message::ReaderChanged(*format, v))
                     .padding(8)
                     .style(theme::input),
-            ]
-            .spacing(10)
-            .align_y(Alignment::Center),
-        );
+            );
+        }
+        col = col.push(line);
     }
     col.into()
 }
@@ -255,7 +267,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         column![
             card("Libraries", libraries(app)),
             card("UI", ui),
-            card("External readers", readers(app)),
+            card("Readers", readers(app)),
             card("Ebooks format", formats),
             card("General", general)
         ]

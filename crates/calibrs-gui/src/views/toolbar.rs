@@ -63,7 +63,7 @@ fn more_menu(app: &App) -> Element<'_, Message> {
 /// Breadcrumb on the left, search in the middle, "⋮" on the right: both sides take
 /// the same share of the width so the search stays centered in the window.
 pub fn view(app: &App) -> Element<'_, Message> {
-    let search: Element<'_, Message> = if app.route != Route::Settings {
+    let search: Element<'_, Message> = if !matches!(app.route, Route::Settings | Route::Reader(_)) {
         text_input("Search title, author, series…", &app.search)
             .on_input(Message::SearchChanged)
             .padding([7, 12])

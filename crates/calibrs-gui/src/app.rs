@@ -1,5 +1,6 @@
 //! Application state, messages and update logic (Elm architecture).
 
+use crate::reader::{ReaderEvent, ReaderState};
 use crate::table::TableState;
 use crate::views::{self, backdrop::Page, grid::Card};
 use calibrs_core::config::{Config, Paths};
@@ -11,7 +12,7 @@ use calibrs_core::{Db, edit, launcher};
 use iced::futures::SinkExt;
 use iced::widget::operation::{self, AbsoluteOffset};
 use iced::widget::scrollable::Viewport;
-use iced::{Subscription, Task};
+use iced::{Subscription, Task, keyboard, window};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -29,6 +30,8 @@ pub enum Route {
     Settings,
     /// Books stored on the device mounted at this path.
     Device(PathBuf),
+    /// The book open in the built-in reader.
+    Reader(Id),
 }
 
 impl Route {
@@ -61,7 +64,7 @@ impl TableScope {
         match route {
             Route::Kind(k) => TableScope::Kind(*k),
             Route::SeriesDetail(id) => TableScope::Series(*id),
-            Route::BookDetail(id) => TableScope::Book(*id),
+            Route::BookDetail(id) | Route::Reader(id) => TableScope::Book(*id),
             Route::Table(scope) => *scope,
             Route::Home | Route::Settings | Route::Device(_) => TableScope::All,
         }
@@ -99,6 +102,17 @@ pub enum Message {
     CardWidthReleased,
 
     OpenBook(Id),
+    /// The window to put the reader's webview in.
+    ReaderWindow(Option<window::Id>),
+    ReaderCreated(Result<(), String>),
+    ReaderIpc(iced_wry::IpcMessage),
+    /// Next page (`true`) or previous one.
+    ReaderTurn(bool),
+    /// The progress slider is being dragged to this share of the book.
+    ReaderSeek(f32),
+    ReaderSeekReleased,
+    ReaderKey(keyboard::Event),
+    EpubReaderChanged(EpubReader),
     OpenDeviceBook(PathBuf),
     RevealDeviceBook(PathBuf),
     RemoveDeviceBook(PathBuf),
@@ -409,6 +423,10 @@ pub struct App {
     pub series: Option<Series>,
     pub series_books: Vec<Card>,
     pub book: Option<Book>,
+    /// Share of `book` read in the built-in reader.
+    pub book_progress: Option<f64>,
+    /// The book open in the built-in reader (`Route::Reader`).
+    pub reader: Option<ReaderState>,
     /// Blurred pages of the last books shown as a backdrop, most recent last.
     backdrops: Vec<(PathBuf, Vec<Page>)>,
     loading_backdrops: HashSet<PathBuf>,
@@ -470,6 +488,8 @@ impl App {
             series: None,
             series_books: Vec::new(),
             book: None,
+            book_progress: None,
+            reader: None,
             backdrops: Vec::new(),
             loading_backdrops: HashSet::new(),
             hovered: None,
@@ -510,7 +530,9 @@ impl App {
                 .series
                 .as_ref()
                 .map(|s| format!("{} — calibrs", s.name)),
-            Route::BookDetail(_) => self.book.as_ref().map(|b| format!("{} — calibrs", b.title)),
+            Route::BookDetail(_) | Route::Reader(_) => {
+                self.book.as_ref().map(|b| format!("{} — calibrs", b.title))
+            }
             _ => None,
         }
         .unwrap_or_else(|| "calibrs".into())
@@ -647,6 +669,10 @@ impl App {
                 self.trail(&scope.route(), path);
                 path.push(("Edit metadata".to_owned(), Some(route.clone())));
             }
+            Route::Reader(id) => {
+                self.trail(&Route::BookDetail(*id), path);
+                path.push(("Reading".to_owned(), Some(route.clone())));
+            }
             Route::Settings => path.push(("Settings".to_owned(), Some(route.clone()))),
             Route::Device(mount) => {
                 let name = self
@@ -734,7 +760,11 @@ impl App {
                     };
                     self.series_books = book_cards(db.books(&q)?);
                 }
-                Route::BookDetail(id) => self.book = Some(db.book(*id)?),
+                Route::BookDetail(id) => {
+                    self.book = Some(db.book(*id)?);
+                    self.book_progress = db.reading_position(*id)?.map(|(_, f)| f);
+                }
+                Route::Reader(id) => self.book = Some(db.book(*id)?),
                 Route::Table(scope) => {
                     let mut q = BookQuery {
                         search,
@@ -779,6 +809,10 @@ impl App {
         if route != self.route {
             self.anim_elapsed = 0.0;
             self.anim_start = None;
+        }
+        if !matches!(route, Route::Reader(_)) {
+            // Dropping the controller removes the webview from the window.
+            self.reader = None;
         }
         self.route = route;
         self.search.clear();
@@ -968,6 +1002,46 @@ impl App {
         }
     }
 
+    /// React to a message of the reader page.
+    fn reader_event(&mut self, event: ReaderEvent) -> Task<Message> {
+        let Some(reader) = &mut self.reader else {
+            return Task::none();
+        };
+        let id = reader.book_id;
+        match event {
+            ReaderEvent::Ready => reader.error = None,
+            ReaderEvent::Relocate {
+                cfi,
+                fraction,
+                chapter,
+            } => {
+                reader.fraction = Some(fraction);
+                reader.chapter = chapter;
+                let Ok(db) = &self.db else {
+                    return Task::none();
+                };
+                let mut r = cfi.map_or(Ok(()), |cfi| db.set_reading_position(id, &cfi, fraction));
+                if fraction >= FINISHED
+                    && let Some(book) = self.book.as_mut().filter(|b| b.id == id)
+                    && book.read_status != ReadStatus::Read
+                {
+                    r = r.and_then(|()| db.set_read_status(id, ReadStatus::Read));
+                    book.read_status = ReadStatus::Read;
+                }
+                self.report(r);
+            }
+            ReaderEvent::Close => return self.navigate(Route::BookDetail(id)),
+            ReaderEvent::Link { href } => {
+                if crate::reader::is_web_link(&href) {
+                    let r = launcher::open_link(&href);
+                    self.report(r);
+                }
+            }
+            ReaderEvent::Error { message } => reader.error = Some(message),
+        }
+        Task::none()
+    }
+
     pub fn update(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::DockIcon => crate::dock::set_icon(include_bytes!("../../../assets/logo.png")),
@@ -981,7 +1055,13 @@ impl App {
                     elapsed
                 };
             }
-            Message::MenuToggle(open) => self.menu_open = open,
+            Message::MenuToggle(open) => {
+                self.menu_open = open;
+                // The dropdown cannot be drawn over the native webview.
+                if let Some(reader) = &self.reader {
+                    reader.controller.set_visible(!open);
+                }
+            }
             Message::Scrolled(viewport) => self.scroll_y = viewport.absolute_offset().y,
             Message::SearchChanged(s) => {
                 self.search = s;
@@ -1013,17 +1093,96 @@ impl App {
             Message::CardWidthReleased => self.save_config(),
 
             Message::OpenBook(id) => {
-                if let Ok(db) = &self.db {
-                    let r = db.book(id).and_then(|b| {
-                        launcher::open_book(&b.path, &self.config)?;
-                        if b.read_status == ReadStatus::Unread {
-                            db.set_read_status(id, ReadStatus::Reading)?;
+                let Ok(db) = &self.db else {
+                    return Task::none();
+                };
+                let builtin = self.config.epub_reader == EpubReader::Builtin;
+                let r = db.book(id).and_then(|b| {
+                    let reader = if b.format == Format::Epub && builtin {
+                        if !b.path.exists() {
+                            return Err(calibrs_core::Error::NotFound);
                         }
-                        Ok(())
-                    });
-                    self.report(r);
-                    self.reload();
+                        let last = db.reading_position(id)?.map(|(cfi, _)| cfi);
+                        Some(ReaderState::new(&b, last))
+                    } else {
+                        launcher::open_book(&b.path, &self.config)?;
+                        None
+                    };
+                    if b.read_status == ReadStatus::Unread {
+                        db.set_read_status(id, ReadStatus::Reading)?;
+                    }
+                    Ok(reader)
+                });
+                match self.report(r) {
+                    Some(Some(reader)) => {
+                        let navigate = self.navigate(Route::Reader(id));
+                        self.reader = Some(reader);
+                        return Task::batch([
+                            navigate,
+                            window::oldest().map(Message::ReaderWindow),
+                        ]);
+                    }
+                    _ => self.reload(),
                 }
+            }
+            Message::ReaderWindow(window) => {
+                if let (Some(window), Some(reader)) = (window, &mut self.reader) {
+                    return reader
+                        .controller
+                        .create_task(window, Message::ReaderCreated);
+                }
+            }
+            Message::ReaderCreated(result) => {
+                if let Some(reader) = &mut self.reader {
+                    match result {
+                        Ok(()) => reader.controller.take_staged(),
+                        Err(e) => reader.error = Some(format!("Cannot show the reader: {e}")),
+                    }
+                }
+            }
+            Message::ReaderIpc(message) => {
+                if let Some(event) = ReaderEvent::parse(&message.body) {
+                    return self.reader_event(event);
+                }
+            }
+            Message::ReaderTurn(right) => {
+                if let Some(reader) = &self.reader {
+                    if right { reader.next() } else { reader.prev() }
+                }
+            }
+            Message::ReaderSeek(fraction) => {
+                if let Some(reader) = &mut self.reader {
+                    reader.seeking = Some(fraction.into());
+                }
+            }
+            Message::ReaderSeekReleased => {
+                if let Some(reader) = &mut self.reader
+                    && let Some(fraction) = reader.seeking.take()
+                {
+                    reader.fraction = Some(fraction);
+                    reader.go_to_fraction(fraction);
+                }
+            }
+            Message::ReaderKey(event) => {
+                if let Some(reader) = &self.reader
+                    && let keyboard::Event::KeyPressed { key, modifiers, .. } = event
+                    && !(modifiers.command() || modifiers.alt() || modifiers.control())
+                {
+                    use keyboard::key::Named;
+                    match key {
+                        keyboard::Key::Named(Named::ArrowLeft | Named::PageUp) => reader.prev(),
+                        keyboard::Key::Named(Named::ArrowRight | Named::PageDown) => reader.next(),
+                        keyboard::Key::Named(Named::Escape) => {
+                            let id = reader.book_id;
+                            return self.navigate(Route::BookDetail(id));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Message::EpubReaderChanged(reader) => {
+                self.config.epub_reader = reader;
+                self.save_config();
             }
             Message::OpenDeviceBook(path) => {
                 let r = launcher::open_book(&path, &self.config);
@@ -1588,22 +1747,30 @@ impl App {
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
-        let mut devices = Subscription::run(device_stream);
+        let mut subscriptions = vec![Subscription::run(device_stream)];
         if self.anim_elapsed.is_finite() {
-            devices = Subscription::batch([devices, iced::window::frames().map(Message::Frame)]);
+            subscriptions.push(iced::window::frames().map(Message::Frame));
         }
-        if !self.config.watch || self.libraries.is_empty() {
-            return devices;
+        if let Some(reader) = &self.reader {
+            // Must stay in the set while the reader lives: its receiver can be taken once.
+            subscriptions.push(reader.controller.ipc_subscription().map(Message::ReaderIpc));
+            // Keys pressed while the focus is outside the webview.
+            subscriptions.push(keyboard::listen().map(Message::ReaderKey));
         }
-        let roots: Vec<(Id, PathBuf)> = self
-            .libraries
-            .iter()
-            .map(|l| (l.id, l.root_path.clone()))
-            .collect();
-        Subscription::batch([devices, Subscription::run_with(roots, watch_stream)])
+        if self.config.watch && !self.libraries.is_empty() {
+            let roots: Vec<(Id, PathBuf)> = self
+                .libraries
+                .iter()
+                .map(|l| (l.id, l.root_path.clone()))
+                .collect();
+            subscriptions.push(Subscription::run_with(roots, watch_stream));
+        }
+        Subscription::batch(subscriptions)
     }
 }
 
+/// Share of a book from which the built-in reader marks it as read.
+const FINISHED: f64 = 0.99;
 /// Number of pages shown behind a book (they drift slowly: a few minutes' worth).
 const BACKDROP_PAGES: usize = 6;
 /// Books whose backdrop is kept in memory.

@@ -14,11 +14,15 @@ calibrs is an alternative to Calibre for managing ebook, comic and manga librari
 2. **The database is disposable.** SQLite stores the library locations (several
    libraries, each with a type: books, comics, manga) and a cache (index, thumbnails).
    Deleting it and rescanning must restore everything. Do not add features that
-   would break this.
+   would break this. The only exception is reading state (read status, reading
+   positions of the built-in reader): it is local to this machine and lost with the
+   database.
 3. **Writes are safe.** Rewrite to a temp copy, verify, then rename over the
    original. Leave unrelated content in the archive untouched. Refuse when unsafe
    (e.g. encrypted PDFs).
-4. **Management only.** No built-in reader or editor; books open in external apps.
+4. **Management first.** EPUBs can be read in a built-in reader (foliate-js in the
+   system webview via `iced_wry`, chosen in Settings); other formats open in external
+   apps. No built-in editor.
 5. **Format-agnostic.** Don't store a duplicate per format variant. Sending to a Kobo
    converts on the fly (EPUB to KEPUB via `kepubverto`; CBZ/CBR to fixed-layout EPUB via
    `comically-core`, a git dependency, then KEPUB) instead of keeping both files.
@@ -27,7 +31,9 @@ calibrs is an alternative to Calibre for managing ebook, comic and manga librari
 
 - `crates/calibrs-core`: database, scanner, metadata readers/writers, file
   organization, launcher. No GUI dependencies.
-- `crates/calibrs-gui`: the [iced](https://iced.rs) application.
+- `crates/calibrs-gui`: the [iced](https://iced.rs) application. `src/reader.rs` hosts
+  the EPUB reader: `assets/reader/` (page, glue `index.js`, vendored foliate-js) is
+  embedded and served with the book from a `calibrs://` custom protocol.
 
 ## Commands
 

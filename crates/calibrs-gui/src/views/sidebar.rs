@@ -3,8 +3,22 @@ use crate::theme;
 use iced::widget::{Space, button, column, container, progress_bar, row, scrollable, text};
 use iced::{Alignment, Element, Length};
 
-fn nav<'a>(label: impl Into<String>, route: Route, active: bool) -> Element<'a, Message> {
-    button(text(label.into()).size(14))
+fn nav<'a>(label: &str, route: Route, active: bool) -> Element<'a, Message> {
+    nav_count(label, None, route, active)
+}
+
+fn nav_count<'a>(
+    label: &str,
+    count: Option<i64>,
+    route: Route,
+    active: bool,
+) -> Element<'a, Message> {
+    let mut content =
+        row![text(label.to_owned()).size(14).width(Length::Fill)].align_y(Alignment::Center);
+    if let Some(n) = count {
+        content = content.push(text(n.to_string()).size(12).color(theme::MUTED));
+    }
+    button(content)
         .on_press(Message::Navigate(route))
         .width(Length::Fill)
         .padding([8, 12])
@@ -23,23 +37,25 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let in_all =
         current.is_none() && app.route.is_grid() || matches!(app.route, Route::Authors(None));
     let mut items = column![
-        container(text("calibrs").size(24).color(theme::ACCENT)).padding([18, 12]),
         section("BROWSE"),
-        nav(
+        nav_count(
             "Series",
+            Some(app.totals.0),
             Route::Series(None),
             in_all && matches!(app.route, Route::Series(_))
         ),
-        nav(
+        nav_count(
             "Books",
+            Some(app.totals.1),
             Route::Books {
                 library: None,
                 author: None
             },
             in_all && matches!(app.route, Route::Books { .. })
         ),
-        nav(
+        nav_count(
             "Authors",
+            Some(app.totals.2),
             Route::Authors(None),
             matches!(app.route, Route::Authors(None))
         ),

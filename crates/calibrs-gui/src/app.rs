@@ -83,6 +83,8 @@ pub enum Message {
     EpubsUpgraded(Vec<Result<bool, String>>),
     ToggleProposeCbz(bool),
     ConvertBook(Id),
+    SendToKobo(Id),
+    SentToKobo(Result<PathBuf, String>),
     ConvertSeries(Id),
     CbrsConverted(Vec<Result<bool, String>>),
 
@@ -540,6 +542,15 @@ impl App {
         )
     }
 
+    /// Whether the book is an EPUB that a connected device does not have yet.
+    pub fn can_send(&self, book: &Book) -> bool {
+        !self.devices.is_empty()
+            && book.format == Format::Epub
+            && !self
+                .device_keys
+                .contains(&device::match_key(&book.title, &book.authors))
+    }
+
     fn refresh_device_keys(&mut self) {
         self.device_keys = self
             .device_books
@@ -724,6 +735,41 @@ impl App {
                 return self.start_upgrade(ids);
             }
             Message::ConvertBook(id) => return self.start_convert(vec![id]),
+            Message::SendToKobo(id) => {
+                let (Ok(db), Some(device)) = (&self.db, self.devices.first().cloned()) else {
+                    return Task::none();
+                };
+                let Some(book) = self.report(db.book(id)) else {
+                    return Task::none();
+                };
+                self.status = Some(format!(
+                    "Sending “{}” to the {}…",
+                    book.title,
+                    device.kind.label()
+                ));
+                return Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            device::send_epub(&book.path, &device).map_err(|e| e.to_string())
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(e.to_string()))
+                    },
+                    Message::SentToKobo,
+                );
+            }
+            Message::SentToKobo(result) => match result {
+                Ok(path) => {
+                    self.status = Some(format!("Sent to {}", path.display()));
+                    // Re-read the device so the book gets its "on Kobo" tag.
+                    if let Some(d) = self.devices.first()
+                        && self.loading_devices.insert(d.mount.clone())
+                    {
+                        return self.load_device(d.mount.clone());
+                    }
+                }
+                Err(e) => self.status = Some(format!("Error: {e}")),
+            },
             Message::ConvertSeries(id) => {
                 let Ok(db) = &self.db else {
                     return Task::none();
@@ -1276,9 +1322,16 @@ fn tagged_book_card(
     device_label: Option<&str>,
 ) -> Card {
     let on_device = device_keys.contains(&device::match_key(&b.title, &b.authors));
+    let sendable = device_label.is_some() && !on_device && b.format == Format::Epub;
+    let id = b.id;
     let mut card = book_card(b, propose);
     if on_device {
         card.on_device = device_label.map(str::to_owned);
+    }
+    if let (true, Some(label)) = (sendable, device_label) {
+        let at = card.menu.len().saturating_sub(1);
+        card.menu
+            .insert(at, (format!("Send to {label}"), Message::SendToKobo(id)));
     }
     card
 }
@@ -1449,6 +1502,44 @@ mod tests {
         let mut cbz = book(ReadStatus::Unread);
         cbz.format = Format::Cbz;
         assert!(book_card(cbz, (true, false)).pill.is_none());
+    }
+
+    #[test]
+    fn send_to_device_is_only_proposed_for_new_epubs() {
+        let keys = HashSet::new();
+        let has_send = |c: &Card| {
+            c.menu
+                .iter()
+                .any(|(_, m)| matches!(m, Message::SendToKobo(7)))
+        };
+        let epub = book(ReadStatus::Unread);
+        assert!(has_send(&tagged_book_card(
+            epub.clone(),
+            (false, false),
+            &keys,
+            Some("Kobo")
+        )));
+        assert!(!has_send(&tagged_book_card(
+            epub.clone(),
+            (false, false),
+            &keys,
+            None
+        )));
+        let mut cbz = epub.clone();
+        cbz.format = Format::Cbz;
+        assert!(!has_send(&tagged_book_card(
+            cbz,
+            (false, false),
+            &keys,
+            Some("Kobo")
+        )));
+        let on = HashSet::from([device::match_key(&epub.title, &epub.authors)]);
+        assert!(!has_send(&tagged_book_card(
+            epub,
+            (false, false),
+            &on,
+            Some("Kobo")
+        )));
     }
 
     #[test]

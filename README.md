@@ -26,8 +26,9 @@ opposite stance:
 - The metadata management of Calibre: browse, search, batch edit, organize.
 - First-class **EPUB**, **CBZ**, **CBR** and **PDF**, with a focus on EPUB, comics and manga.
 - Cover-first interface inspired by Kavita.
-- Planned: Kobo integration with **on-the-fly conversion** (EPUB to KEPUB when
-  sending), so only one version of each book is ever stored.
+- Kobo integration with **on-the-fly conversion**: sending an EPUB converts it to
+  KEPUB (with [kepubverto](https://github.com/veripublica/kepubverto)) on the
+  device, so only one version of each book is ever stored.
 
 Out of scope: calibrs is about **library management only**. It has no built-in
 reader or editor; books open in the system default application, or in a command
@@ -101,3 +102,7 @@ The workspace has two crates:
 
 CBR support uses the `unrar` crate, which bundles the (non-free) unrar C++ library.
 Build without it with `cargo build --no-default-features -p calibrs-core`.
+
+## License
+
+AGPL-3.0-only (see `LICENSE`), because of the kepubverto dependency.

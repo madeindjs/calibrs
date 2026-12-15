@@ -548,6 +548,7 @@ dependencies = [
  "directories",
  "hayro",
  "image",
+ "kepubverto",
  "lopdf",
  "natord",
  "notify-debouncer-full",
@@ -1108,6 +1109,21 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "epubveri"
+version = "0.58.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4b27f8b2f93b0c62461a315b933b8f0f54cf93e519d3daee5bd93203aec61330"
+dependencies = [
+ "flate2",
+ "roxmltree",
+ "serde",
+ "serde_json",
+ "styloria",
+ "unicode-normalization",
+ "zip",
 ]
 
 [[package]]
@@ -2265,6 +2281,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8772c92c0f41c4a672cbdee6728253e5ae8fcc1c5eb5c6c676579565684bbf68"
 dependencies = [
  "mutate_once",
+]
+
+[[package]]
+name = "kepubverto"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7f05983b55b33e1630b77ff9ea32de0a0fd6f2e01805f2b40e5cd679aca0aacd"
+dependencies = [
+ "epubveri",
+ "flate2",
+ "roxmltree",
+ "serde",
+ "serde_json",
+ "styloria",
+ "zip",
 ]
 
 [[package]]
@@ -4096,6 +4127,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "serde_json"
+version = "1.0.157"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
+dependencies = [
+ "itoa",
+ "memchr",
+ "serde",
+ "serde_core",
+ "zmij",
+]
+
+[[package]]
 name = "serde_repr"
 version = "0.1.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4401,6 +4445,12 @@ dependencies = [
  "unicode-normalization",
  "unicode-properties",
 ]
+
+[[package]]
+name = "styloria"
+version = "0.25.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8549dc6069e751d7cd8e00fc711b0bebef53461bb8c58ba2df2f21c271be39a9"
 
 [[package]]
 name = "svg_fmt"
@@ -6046,6 +6096,12 @@ name = "zlib-rs"
 version = "0.6.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "aa76918995d776d9dd34d371030be228d021137449771493d56e29f77e4148ac"
+
+[[package]]
+name = "zmij"
+version = "1.0.23"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 
 [[package]]
 name = "zopfli"

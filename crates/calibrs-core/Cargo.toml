@@ -12,6 +12,7 @@ cbr = ["dep:unrar"]
 thiserror = "2"
 rusqlite = { version = "0.43", features = ["bundled", "collation"] }
 rusqlite_migration = "2.9"
+kepubverto = "0.9"
 zip = { version = "9", default-features = false, features = ["deflate"] }
 
 roxmltree = "0.21"

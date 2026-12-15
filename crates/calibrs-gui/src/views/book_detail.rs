@@ -77,7 +77,7 @@ fn edit_form<'a>(form: &'a EditForm, book: &Book) -> Element<'a, Message> {
     .into()
 }
 
-fn details(book: &Book) -> Element<'_, Message> {
+fn details<'a>(app: &App, book: &'a Book) -> Element<'a, Message> {
     let mut title = column![text(&book.title).size(28)].spacing(6);
     if let Some(series) = &book.series_name {
         let label = match book.number_label() {
@@ -135,6 +135,15 @@ fn details(book: &Book) -> Element<'_, Message> {
         );
     }
 
+    if app.can_send(book) {
+        actions = actions.push(
+            button(text("Send to Kobo"))
+                .on_press(Message::SendToKobo(book.id))
+                .padding([8, 16])
+                .style(theme::secondary),
+        );
+    }
+
     let mut meta = column![
         field("Format", book.format.label().to_owned()),
         field("Size", file_size(book.size)),
@@ -185,7 +194,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     };
     let right = match &app.edit {
         Some(form) => edit_form(form, book),
-        None => details(book),
+        None => details(app, book),
     };
     scrollable(
         row![

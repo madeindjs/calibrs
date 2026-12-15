@@ -3,6 +3,7 @@
 //! A connected Kobo is mounted as a regular volume containing a `.kobo`
 //! directory. Detection only looks at mounted volumes, so it needs no USB access.
 
+use crate::error::{Error, Result};
 use crate::metadata;
 use crate::model::Format;
 use crate::thumbs;
@@ -181,9 +182,134 @@ pub fn detect() -> Vec<Device> {
     detect_in(&volume_roots())
 }
 
+/// Name of the folder on the device that receives the books sent by calibrs.
+const SEND_DIR: &str = "calibrs";
+
+/// Send an EPUB to a device, converting it to KEPUB on the fly. The library
+/// file is left untouched. Returns the path written on the device.
+pub fn send_epub(book: &Path, device: &Device) -> Result<PathBuf> {
+    if Format::from_path(book) != Some(Format::Epub) {
+        return Err(Error::Unsupported(book.to_owned()));
+    }
+    let invalid = |reason: String| Error::Invalid {
+        path: book.to_owned(),
+        reason,
+    };
+    let converted =
+        kepubverto::convert(&std::fs::read(book)?).map_err(|e| invalid(e.to_string()))?;
+
+    let stem = book
+        .file_stem()
+        .map(|s| s.to_string_lossy())
+        .unwrap_or_default();
+    let stem: String = stem
+        .chars()
+        .map(|c| {
+            if c.is_control() || "/\\:*?\"<>|".contains(c) {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let stem = stem.trim().trim_end_matches(".kepub");
+    let dir = device.mount.join(SEND_DIR);
+    std::fs::create_dir_all(&dir)?;
+    let target = dir.join(format!("{stem}.kepub.epub"));
+    let tmp = dir.join(format!(".{stem}.calibrs-tmp"));
+
+    let write = || -> Result<()> {
+        let mut file = std::fs::File::create(&tmp)?;
+        std::io::Write::write_all(&mut file, &converted.epub)?;
+        file.sync_all()?;
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(&tmp)?)?;
+        if zip.by_name("mimetype").is_err() {
+            return Err(invalid("converted book has no mimetype entry".into()));
+        }
+        std::fs::rename(&tmp, &target)?;
+        Ok(())
+    };
+    write().inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })?;
+    Ok(target)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn fake_kobo(root: &Path) -> Device {
+        let mount = root.join("KOBOeReader");
+        std::fs::create_dir_all(mount.join(".kobo")).unwrap();
+        std::fs::write(mount.join(".kobo/version"), "N1,3.0,4.0").unwrap();
+        Device {
+            kind: DeviceKind::Kobo,
+            mount,
+            book_count: None,
+        }
+    }
+
+    fn sample_epub(path: &Path) {
+        let container = r#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#;
+        let opf = r#"<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="id">x</dc:identifier><dc:title>T</dc:title><dc:language>en</dc:language></metadata><manifest><item id="c" href="c.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c"/></spine></package>"#;
+        let page = r#"<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"><head><title>T</title></head><body><p>Hello world.</p></body></html>"#;
+        metadata::testutil::write_zip(
+            path,
+            &[
+                ("mimetype", b"application/epub+zip"),
+                ("META-INF/container.xml", container.as_bytes()),
+                ("content.opf", opf.as_bytes()),
+                ("c.xhtml", page.as_bytes()),
+            ],
+        );
+    }
+
+    #[test]
+    fn send_epub_writes_a_kepub_and_keeps_the_original() {
+        let dir = tempfile::tempdir().unwrap();
+        let device = fake_kobo(dir.path());
+        let book = dir.path().join("My: Book.epub");
+        sample_epub(&book);
+        let before = std::fs::read(&book).unwrap();
+
+        let sent = send_epub(&book, &device).unwrap();
+        assert_eq!(sent, device.mount.join("calibrs/My_ Book.kepub.epub"));
+        let out = std::fs::read(&sent).unwrap();
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(out)).unwrap();
+        let mut page = String::new();
+        std::io::Read::read_to_string(&mut zip.by_name("c.xhtml").unwrap(), &mut page).unwrap();
+        assert!(page.contains("koboSpan"));
+        assert_eq!(std::fs::read(&book).unwrap(), before);
+        let leftovers: Vec<_> = std::fs::read_dir(device.mount.join("calibrs"))
+            .unwrap()
+            .flatten()
+            .collect();
+        assert_eq!(leftovers.len(), 1);
+    }
+
+    #[test]
+    fn send_epub_refuses_other_formats_and_invalid_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let device = fake_kobo(dir.path());
+        let cbz = dir.path().join("a.cbz");
+        std::fs::write(&cbz, b"x").unwrap();
+        assert!(matches!(
+            send_epub(&cbz, &device),
+            Err(Error::Unsupported(_))
+        ));
+
+        let bad = dir.path().join("bad.epub");
+        std::fs::write(&bad, b"not a zip").unwrap();
+        assert!(send_epub(&bad, &device).is_err());
+        assert!(
+            !device.mount.join("calibrs").exists()
+                || std::fs::read_dir(device.mount.join("calibrs"))
+                    .unwrap()
+                    .next()
+                    .is_none()
+        );
+    }
 
     #[test]
     fn detects_kobo_volume() {

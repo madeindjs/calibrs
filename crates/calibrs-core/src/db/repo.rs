@@ -518,15 +518,25 @@ impl Db {
     }
 
     /// Up to `limit` cover paths of the books in a scope, for the home piles.
+    /// A series contributes a single cover (its first volume), so the pile does
+    /// not show the same series several times. Most recently added first.
     pub fn sample_covers(&self, scope: Scope, limit: usize) -> Result<Vec<PathBuf>> {
-        let mut sql =
-            String::from("SELECT b.cover_path FROM books b WHERE b.cover_path IS NOT NULL");
+        // A standalone book is a group of its own.
+        let group = "b.series_id, CASE WHEN b.series_id IS NULL THEN b.id END";
+        let mut sql = format!(
+            "SELECT cover_path FROM (
+               SELECT b.cover_path,
+                 row_number() OVER (PARTITION BY {group} ORDER BY {SERIES_ORDER}) AS rank,
+                 max(b.added_at) OVER (PARTITION BY {group}) AS recent,
+                 max(b.id) OVER (PARTITION BY {group}) AS latest
+               FROM books b WHERE b.cover_path IS NOT NULL"
+        );
         let mut args: Vec<Value> = Vec::new();
         if let Some((cond, v)) = scope.condition("b.library_id") {
             sql.push_str(&format!(" AND {cond}"));
             args.push(v);
         }
-        sql.push_str(" ORDER BY b.added_at DESC, b.id DESC LIMIT ?");
+        sql.push_str(") WHERE rank = 1 ORDER BY recent DESC, latest DESC LIMIT ?");
         args.push((limit as i64).into());
         let mut st = self.conn.prepare(&sql)?;
         let rows = st.query_map(params_from_iter(args), |r| r.get::<_, String>(0))?;
@@ -780,6 +790,26 @@ mod tests {
         );
         let series = db.series_list(Scope::All, None, SortBy::Title).unwrap();
         assert_eq!(db.series_covers(series[0].id, 3).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn sample_covers_take_one_cover_per_series() {
+        let (db, lib) = db_with_lib(LibraryKind::Books);
+        let add = |path: &str, series: Option<&str>, vol: Option<f32>| {
+            let mut b = new_book(lib, &format!("{path}.epub"), path, series, vol);
+            b.cover_path = Some(PathBuf::from(format!("{path}.jpg")));
+            db.upsert_book(&b).unwrap();
+        };
+        add("/s2", Some("S"), Some(2.0));
+        add("/s1", Some("S"), Some(1.0));
+        add("/alone", None, None);
+        add("/s3", Some("S"), Some(3.0));
+        add("/t1", Some("T"), Some(1.0));
+        let covers = db.sample_covers(Scope::All, 5).unwrap();
+        assert_eq!(
+            covers,
+            ["/t1.jpg", "/s1.jpg", "/alone.jpg"].map(PathBuf::from)
+        );
     }
 
     #[test]

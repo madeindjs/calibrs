@@ -69,7 +69,8 @@ pub fn view(app: &App) -> Element<'_, Message> {
 
 /// Slide a screen without cards up and fade it in (card screens reveal card by card).
 fn transition<'a>(app: &App, content: Element<'a, Message>) -> Element<'a, Message> {
-    let cards = app.route.is_grid() || matches!(app.route, Route::SeriesDetail(_));
+    let cards =
+        app.showing_results() || app.route.is_grid() || matches!(app.route, Route::SeriesDetail(_));
     // Sliding the native webview would make it jitter.
     let native = matches!(app.route, Route::Reader(_));
     if cards || native || app.anim_elapsed >= crate::app::PAGE_FADE {
@@ -95,8 +96,10 @@ fn transition<'a>(app: &App, content: Element<'a, Message>) -> Element<'a, Messa
 fn main_content(app: &App) -> Element<'_, Message> {
     match &app.route {
         Route::Device(_) if app.cards.is_empty() => device_empty_state(app),
-        _ if app.cards.is_empty() && (app.searching() || app.route.is_grid()) => empty_state(app),
-        _ if app.searching() => hover_backdrop(
+        _ if app.cards.is_empty() && (app.showing_results() || app.route.is_grid()) => {
+            empty_state(app)
+        }
+        _ if app.showing_results() => hover_backdrop(
             app,
             grid::view(
                 &app.cards,

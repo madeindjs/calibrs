@@ -506,6 +506,8 @@ pub struct App {
 
     pub search: String,
     search_generation: u64,
+    /// Whether the search results were shown at the last debounced search.
+    results_shown: bool,
     pub scroll_y: f32,
 
     pub cards: Vec<Card>,
@@ -576,6 +578,7 @@ impl App {
             menu_open: false,
             search: String::new(),
             search_generation: 0,
+            results_shown: false,
             scroll_y: 0.0,
             cards: Vec::new(),
             series: None,
@@ -719,11 +722,17 @@ impl App {
         !self.search.trim().is_empty() && self.route.is_searchable()
     }
 
+    /// Whether the search results are on screen: they replace it once the debounced
+    /// search has loaded them, not at the first key press.
+    pub fn showing_results(&self) -> bool {
+        self.results_shown
+    }
+
     /// Path shown in the toolbar: each entry but the last one is a link.
     pub fn breadcrumb(&self) -> Vec<(String, Option<Route>)> {
         let mut path = vec![("Home".to_owned(), Some(Route::Home))];
         self.trail(&self.route, &mut path);
-        if self.searching() {
+        if self.showing_results() {
             path.push(("Search".to_owned(), Some(self.route.clone())));
         }
         // The current screen is the last entry and is not a link.
@@ -962,6 +971,7 @@ impl App {
         self.route = route;
         self.search.clear();
         self.search_generation += 1;
+        self.results_shown = false;
         self.menu_open = false;
         self.edit = None;
         self.confirm_remove = None;
@@ -1291,7 +1301,16 @@ impl App {
             }
             Message::SearchDebounced(generation) => {
                 if generation == self.search_generation {
+                    let before = card_keys(&self.cards);
                     self.reload();
+                    // New results cascade in like a screen that opens, and so does
+                    // the screen that the search replaced or gives back.
+                    let searching = self.searching();
+                    let searched = std::mem::replace(&mut self.results_shown, searching);
+                    if searched != self.results_shown || card_keys(&self.cards) != before {
+                        self.anim_elapsed = 0.0;
+                        self.anim_start = None;
+                    }
                     return operation::scroll_to(
                         views::grid::GRID_ID,
                         AbsoluteOffset { x: 0.0, y: 0.0 },
@@ -2358,6 +2377,14 @@ fn books_count(n: i64) -> String {
     } else {
         format!("{n} books")
     }
+}
+
+/// What tells the cards of a screen apart, to know whether a search changed them.
+fn card_keys(cards: &[Card]) -> Vec<(String, Option<String>, Option<PathBuf>)> {
+    cards
+        .iter()
+        .map(|c| (c.title.clone(), c.subtitle.clone(), c.cover.clone()))
+        .collect()
 }
 
 /// Cards for the books on the device being browsed, filtered and sorted

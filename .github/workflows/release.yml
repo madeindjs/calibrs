@@ -31,7 +31,16 @@ jobs:
           - target: x86_64-pc-windows-msvc
             os: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      # Not actions/checkout: it runs `git init` (SHA-1) then fetches, which fails on
+      # this SHA-256 repository. A clone picks up the object format from the remote.
+      - name: Checkout
+        shell: bash
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          auth=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')
+          git -c http.extraHeader="Authorization: basic $auth" clone --depth 1 \
+            --branch "$GITHUB_REF_NAME" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" .
 
       - name: Install Linux dependencies
         if: runner.os == 'Linux'

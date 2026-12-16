@@ -5,6 +5,10 @@ ebooks, comics and manga, written in Rust.
 
 Website and downloads: <https://calibrs.rsseau.fr>
 
+[![Quick tour of calibrs: the library home with books, comics and manga](website/public/media/quicktour-poster.webp)](website/public/media/quicktour.mp4)
+
+*Click the image to watch the quick tour.*
+
 ## Why
 
 Calibre keeps its own internal database and imposes its own folder structure:
@@ -38,6 +42,10 @@ opposite stance:
   by [comically](https://github.com/nicoburniske/comically) or in colour for
   Kaleido screens, packaged as a fixed-layout EPUB, then converted the same way
   (right-to-left for manga libraries).
+
+  [![Sending a comic to a Kobo Libra 2](website/public/media/cbz-to-kobo-poster.webp)](website/public/media/cbz-to-kobo.mp4)
+
+  *Sending a comic to a Kobo Libra 2 (click to watch).*
 
 Out of scope: calibrs is about **library management first**. Books can be read in
 a simple built-in reader, or open in the system default application or a command

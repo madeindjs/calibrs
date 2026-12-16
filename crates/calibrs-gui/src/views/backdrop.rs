@@ -191,33 +191,53 @@ impl<Message> Widget<Message, Theme, Renderer> for Backdrop<'_> {
                     ..theme::BG
                 },
             );
-            // Blend into the toolbar at the top.
+            // Blend into the toolbar at the top and the window edge at the bottom.
+            // The edges are fully opaque from the start (invisible over the
+            // window background) so the pages fade in already masked, instead
+            // of the edge fades appearing along with them.
+            let h = EDGE.min(b.height / 2.0);
             renderer.fill_quad(
                 Quad {
-                    bounds: Rectangle { height: 80.0, ..b },
+                    bounds: Rectangle { height: h, ..b },
                     ..Quad::default()
                 },
-                Background::Gradient(
-                    Linear::new(std::f32::consts::PI)
-                        .add_stop(
-                            0.0,
-                            Color {
-                                a: fade,
-                                ..theme::BG
-                            },
-                        )
-                        .add_stop(
-                            1.0,
-                            Color {
-                                a: 0.0,
-                                ..theme::BG
-                            },
-                        )
-                        .into(),
-                ),
+                edge_fade(std::f32::consts::PI),
+            );
+            renderer.fill_quad(
+                Quad {
+                    bounds: Rectangle {
+                        y: b.y + b.height - h,
+                        height: h,
+                        ..b
+                    },
+                    ..Quad::default()
+                },
+                edge_fade(0.0),
             );
         });
     }
+}
+
+/// Height of the fades at the top and bottom edges.
+const EDGE: f32 = 160.0;
+
+/// A fade from the background color (at the edge the angle points away from)
+/// to transparent, eased so it has no visible start or end.
+fn edge_fade(angle: f32) -> Background {
+    // Linear allows at most 8 stops.
+    let mut gradient = Linear::new(angle);
+    for i in 0..8 {
+        let t = i as f32 / 7.0;
+        let ease = t * t * (3.0 - 2.0 * t);
+        gradient = gradient.add_stop(
+            t,
+            Color {
+                a: 1.0 - ease,
+                ..theme::BG
+            },
+        );
+    }
+    Background::Gradient(gradient.into())
 }
 
 impl<'a, Message: 'a> From<Backdrop<'a>> for Element<'a, Message> {

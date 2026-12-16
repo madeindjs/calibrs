@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3b82f6"/>
+      <stop offset="1" stop-color="#1e3a8a"/>
+    </linearGradient>
+  </defs>
+  <rect x="16" y="16" width="480" height="480" rx="108" fill="url(#bg)"/>
+  <!-- open book: pages -->
+  <path d="M256 150 C210 120 150 116 96 130 V368 C150 354 210 358 256 388 Z" fill="#f8fafc"/>
+  <path d="M256 150 C302 120 362 116 416 130 V368 C362 354 302 358 256 388 Z" fill="#e2e8f0"/>
+  <!-- cover edge -->
+  <path d="M82 144 V386 C146 370 208 376 256 410 C304 376 366 370 430 386 V144 H416 V368 C362 354 302 358 256 388 C210 358 150 354 96 368 V144 Z" fill="#0f172a" opacity=".55"/>
+  <!-- text lines -->
+  <g stroke="#94a3b8" stroke-width="10" stroke-linecap="round" fill="none">
+    <path d="M136 190 C168 184 200 188 222 202"/>
+    <path d="M136 232 C168 226 200 230 222 244"/>
+    <path d="M136 274 C168 268 200 272 222 286"/>
+    <path d="M290 202 C312 188 344 184 376 190"/>
+    <path d="M290 244 C312 230 344 226 376 232"/>
+    <path d="M290 286 C312 272 344 268 376 274"/>
+  </g>
+  <!-- bookmark -->
+  <path d="M330 126 h42 v96 l-21 -18 l-21 18 Z" fill="#f59e0b"/>
+</svg>

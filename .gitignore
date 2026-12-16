@@ -2,3 +2,8 @@
 *.db
 *.db-wal
 *.db-shm
+.DS_Store
+screenshots/*.mov
+website/node_modules
+website/dist
+website/.astro

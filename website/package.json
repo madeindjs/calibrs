@@ -1,0 +1,14 @@
+{
+  "name": "calibrs-website",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "astro dev",
+    "build": "astro build",
+    "preview": "astro preview",
+    "media": "./scripts/encode-media.sh"
+  },
+  "dependencies": {
+    "astro": "^7.5.2"
+  }
+}

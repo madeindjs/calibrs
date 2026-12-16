@@ -1,0 +1,562 @@
+---
+import { Picture } from "astro:assets";
+import Base from "../layouts/Base.astro";
+import { latestRelease, RELEASES_URL, REPO_URL, type Os } from "../lib/release";
+import coverGrid from "../assets/screenshots/epub-to-kobo.png";
+import metadataEditor from "../assets/screenshots/metadata-editor.png";
+import libraryAdd from "../assets/screenshots/library-add.png";
+import librarySettings from "../assets/screenshots/library-settings.png";
+
+const base = import.meta.env.BASE_URL.replace(/\/$/, "");
+const media = (file: string) => `${base}/media/${file}`;
+
+const release = await latestRelease();
+const byOs = (["macOS", "Windows", "Linux"] as Os[]).map((os) => ({
+  os,
+  files: release?.downloads.filter((d) => d.os === os) ?? [],
+}));
+const releaseDate = release?.date.toLocaleDateString("en", { dateStyle: "long" });
+
+// Screenshots are 1392 px wide PNGs; Astro serves them as AVIF/WebP at these widths.
+const shot = {
+  formats: ["avif", "webp"] as const,
+  fallbackFormat: "webp" as const,
+  widths: [640, 1024, 1392],
+  sizes: "(min-width: 1120px) 620px, (min-width: 800px) 55vw, 100vw",
+  loading: "lazy" as const,
+  decoding: "async" as const,
+};
+
+const principles = [
+  {
+    title: "Metadata lives in the files",
+    text: "Titles, authors, series and covers are written into the EPUB OPF, the CBZ ComicInfo.xml or the PDF Info dictionary. CBRs are converted to CBZ so they can carry them too.",
+  },
+  {
+    title: "Your folders stay yours",
+    text: "No hidden folder structure. Organize files with your own path format, or leave them where they are. Every other tool can still read them.",
+  },
+  {
+    title: "A disposable database",
+    text: "SQLite only caches the index and thumbnails. Delete it, rescan, and everything comes back from the files.",
+  },
+  {
+    title: "Safe writes",
+    text: "Edits are written to a temporary copy, verified, then swapped in. Everything else in the archive is left untouched.",
+  },
+];
+---
+
+<Base
+  title="calibrs: a file-first library manager for ebooks, comics and manga"
+  description="An alternative to Calibre written in Rust. Your files are the library: metadata is written into EPUB, CBZ, CBR and PDF files, and books are sent to a Kobo with on-the-fly conversion."
+>
+  <header class="topbar">
+    <nav class="wrap" aria-label="Main">
+      <a class="brand" href={`${base}/`}>
+        <img src={`${base}/favicon.svg`} alt="" width="32" height="32" />
+        calibrs
+      </a>
+      <ul>
+        <li><a href="#features">Features</a></li>
+        <li><a href="#kobo">Kobo</a></li>
+        <li><a href="#download">Download</a></li>
+        <li>
+          <a href={REPO_URL} aria-label="calibrs on GitHub">
+            <svg viewBox="0 0 16 16" aria-hidden="true" fill="currentColor"
+              ><path
+                d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"
+              ></path></svg
+            >
+            <span>GitHub</span>
+          </a>
+        </li>
+      </ul>
+    </nav>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div class="wrap">
+        <p class="eyebrow">Ebooks · Comics · Manga</p>
+        <h1>Your files <em>are</em> the library.</h1>
+        <p class="lead">
+          calibrs is an alternative to Calibre, written in Rust. It manages EPUB, CBZ, CBR and
+          PDF collections without locking them in a database: every edit is written back into
+          the files themselves.
+        </p>
+        <div class="actions">
+          <a class="button primary" href="#download">
+            <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0-5-5m5 5 5-5M4 21h16"></path></svg>
+            Download{release && ` ${release.tag}`}
+          </a>
+          <a class="button" href={REPO_URL}>Source on GitHub</a>
+        </div>
+        <p class="muted small">Free and open source (AGPL-3.0) · macOS, Windows and Linux</p>
+
+        <figure class="screen hero-video">
+          <video controls preload="none" playsinline muted poster={media("quicktour-poster.webp")} width="1266" height="804">
+            <source src={media("quicktour.webm")} type="video/webm" />
+            <source src={media("quicktour.mp4")} type="video/mp4" />
+            <a href={media("quicktour.mp4")}>Watch the quick tour</a>
+          </video>
+        </figure>
+      </div>
+    </section>
+
+    <section class="why" id="why">
+      <div class="wrap">
+        <p class="eyebrow">Why calibrs</p>
+        <h2>Nothing to export, nothing to lose.</h2>
+        <p class="lead">
+          Calibre keeps its own database and imposes its own folders: without it, you can no
+          longer trust your files. calibrs takes the opposite stance.
+        </p>
+        <ul class="cards">
+          {
+            principles.map((p) => (
+              <li>
+                <h3>{p.title}</h3>
+                <p class="muted">{p.text}</p>
+              </li>
+            ))
+          }
+        </ul>
+      </div>
+    </section>
+
+    <section class="features" id="features">
+      <div class="wrap">
+        <p class="eyebrow">Features</p>
+        <h2>Everything Calibre does for your metadata.</h2>
+
+        <article class="feature">
+          <div class="text">
+            <h3>A cover-first library</h3>
+            <p class="muted">
+              Series and books are shown with their covers, with an adjustable card size.
+              Comics and manga are grouped by folder, <code>ComicInfo.xml</code> or file name
+              (<code>One Piece v012 c1050.cbz</code>); EPUB series come from Calibre and EPUB3
+              metadata. Search by title, author or series.
+            </p>
+            <ul class="badges" aria-label="Supported formats">
+              <li>EPUB</li>
+              <li>CBZ</li>
+              <li>CBR</li>
+              <li>PDF</li>
+            </ul>
+          </div>
+          <Picture src={coverGrid} alt="The calibrs book library: a grid of series shown as stacks of covers, with the Send to Kobo menu open on a book." class="shot" {...shot} />
+        </article>
+
+        <article class="feature reverse">
+          <div class="text">
+            <h3>Batch metadata editor</h3>
+            <p class="muted">
+              Edit the title, authors, series and index of every book on the screen as rows of
+              a table, sort by any column, then save. Changes are written into the files with
+              an atomic rewrite.
+            </p>
+          </div>
+          <Picture src={metadataEditor} alt="The batch metadata editor: a table of books with editable title, authors, series and index columns." class="shot" {...shot} />
+        </article>
+
+        <article class="feature">
+          <div class="text">
+            <h3>Several libraries, organized your way</h3>
+            <p class="muted">
+              Add one folder for books, another for comics or manga. Each library can rename
+              and move files with its own path format, such as
+              <code>{"{authors}/{series}/{#} - {title}"}</code>, with a preview of the result.
+              Files are rescanned automatically when they change.
+            </p>
+          </div>
+          <div class="pair">
+            <Picture src={librarySettings} alt="Library settings with organize presets and examples of resulting paths." class="shot" {...shot} />
+            <Picture src={libraryAdd} alt="The Add library form: pick a folder and a type (books, comics or manga)." class="shot" {...shot} />
+          </div>
+        </article>
+
+        <ul class="cards small-cards">
+          <li>
+            <h3>Built-in reader</h3>
+            <p class="muted">
+              EPUBs open in <a href="https://github.com/johnfactotum/foliate-js">foliate-js</a>,
+              comics and PDFs page by page, right to left for manga. It resumes where you
+              stopped.
+            </p>
+          </li>
+          <li>
+            <h3>Or your own apps</h3>
+            <p class="muted">
+              Send any format to the system default application or to a command of your
+              choice instead.
+            </p>
+          </li>
+          <li>
+            <h3>Fast and native</h3>
+            <p class="muted">
+              A Rust application built with <a href="https://iced.rs">iced</a>. No server, no
+              account, no telemetry.
+            </p>
+          </li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="kobo" id="kobo">
+      <div class="wrap feature">
+        <div class="text">
+          <p class="eyebrow">Kobo</p>
+          <h2>One file per book. Converted when you send it.</h2>
+          <p class="muted">
+            EPUBs are converted to KEPUB by
+            <a href="https://github.com/veripublica/kepubverto">kepubverto</a> on the way to the
+            device, so you never keep two copies.
+          </p>
+          <p class="muted">
+            Comics and manga are fitted to your Kobo's screen, in grayscale tuned for e-ink by
+            <a href="https://github.com/nicoburniske/comically">comically</a> or in colour for
+            Kaleido screens, then packaged as a fixed-layout book, right to left for manga.
+            The model is detected and remembered per device.
+          </p>
+        </div>
+        <figure class="screen">
+          <video autoplay loop muted playsinline controls preload="metadata" poster={media("cbz-to-kobo-poster.webp")} width="1266" height="804">
+            <source src={media("cbz-to-kobo.webm")} type="video/webm" />
+            <source src={media("cbz-to-kobo.mp4")} type="video/mp4" />
+          </video>
+          <figcaption class="muted">Sending a comic to a Kobo Libra 2.</figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section class="download" id="download">
+      <div class="wrap">
+        <p class="eyebrow">Download</p>
+        <h2>Get calibrs</h2>
+        {
+          release ? (
+            <>
+              <p class="lead">
+                Version <a href={release.url}>{release.tag}</a>, released {releaseDate}.
+              </p>
+              <div class="platforms">
+                {byOs
+                  .filter((g) => g.files.length > 0)
+                  .map((g) => (
+                    <div class="platform">
+                      <h3>{g.os}</h3>
+                      <ul>
+                        {g.files.map((f) => (
+                          <li>
+                            <a class="button" href={f.url}>
+                              <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0-5-5m5 5 5-5M4 21h16" /></svg>
+                              {f.arch}
+                              <span class="size">{f.size}</span>
+                            </a>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  ))}
+              </div>
+              <p class="muted small">
+                Archives contain the <code>calibrs</code> executable, the README and the license.
+                {release.checksums && (
+                  <>
+                    {" "}Verify them with <a href={release.checksums}>SHA256SUMS</a>.
+                  </>
+                )}{" "}
+                <a href={`${REPO_URL}/releases`}>All releases</a>
+              </p>
+            </>
+          ) : (
+            <>
+              <p class="lead">Builds for macOS, Windows and Linux are published on GitHub.</p>
+              <p>
+                <a class="button primary" href={RELEASES_URL}>Download from GitHub releases</a>
+              </p>
+            </>
+          )
+        }
+
+        <details class="source">
+          <summary>Build from source</summary>
+          <p class="muted">You need a Rust toolchain. On Linux, also install the GTK and WebKitGTK development packages.</p>
+          <pre><code>git clone {REPO_URL}.git
+cd calibrs
+cargo run --release --bin calibrs</code></pre>
+          <p class="muted">
+            CBR support uses the non-free unrar library. Build without it with
+            <code>cargo build --release --no-default-features -p calibrs-core</code>.
+          </p>
+        </details>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="wrap">
+      <p>
+        <strong>calibrs</strong> is free software under the
+        <a href={`${REPO_URL}/blob/main/LICENSE`}>AGPL-3.0</a>.
+        <a href={REPO_URL}>Source</a> · <a href={`${REPO_URL}/issues`}>Issues</a>
+      </p>
+      <p class="muted small">
+        Built on <a href="https://iced.rs">iced</a>,
+        <a href="https://github.com/johnfactotum/foliate-js">foliate-js</a>,
+        <a href="https://github.com/veripublica/kepubverto">kepubverto</a> and
+        <a href="https://github.com/nicoburniske/comically">comically</a>.
+      </p>
+    </div>
+  </footer>
+</Base>
+
+<style>
+  .small {
+    font-size: 0.9rem;
+  }
+
+  /* Top bar */
+  .topbar {
+    position: sticky;
+    top: 0;
+    z-index: 10;
+    background: rgb(12 12 13 / 0.8);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    border-bottom: 1px solid var(--border);
+  }
+
+  .topbar nav {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    height: 4rem;
+  }
+
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    color: var(--text);
+    font-weight: 700;
+    font-size: 1.15rem;
+    text-decoration: none;
+  }
+
+  .topbar ul {
+    display: flex;
+    gap: clamp(0.8rem, 3vw, 1.8rem);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .topbar ul a {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    color: var(--muted);
+    text-decoration: none;
+    font-size: 0.95rem;
+  }
+
+  .topbar ul a:hover {
+    color: var(--text);
+  }
+
+  .topbar svg {
+    width: 1.2rem;
+    height: 1.2rem;
+  }
+
+  @media (max-width: 560px) {
+    .topbar li:not(:last-child) {
+      display: none;
+    }
+  }
+
+  /* Hero */
+  .hero {
+    text-align: center;
+    padding-bottom: 3rem;
+    background:
+      radial-gradient(60rem 30rem at 50% -10%, rgb(59 130 246 / 0.18), transparent 70%),
+      radial-gradient(40rem 25rem at 80% 30%, rgb(62 207 142 / 0.08), transparent 70%);
+  }
+
+  .hero h1 em {
+    font-style: normal;
+    color: var(--accent);
+  }
+
+  .hero .lead {
+    margin-inline: auto;
+  }
+
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 0.8rem;
+    margin: 2rem 0 1rem;
+  }
+
+  .hero-video {
+    margin: 3.5rem auto 0;
+    max-width: 1000px;
+  }
+
+  /* Cards */
+  .cards {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+    gap: 1.2rem;
+    margin: 2.5rem 0 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .cards li {
+    background: var(--bg-raised);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 1.5rem;
+  }
+
+  .cards p {
+    margin: 0;
+    font-size: 0.97rem;
+  }
+
+  .why {
+    border-top: 1px solid var(--border);
+  }
+
+  /* Feature rows */
+  .feature {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 2rem;
+    align-items: center;
+    margin-top: 4rem;
+  }
+
+  .feature h3 {
+    font-size: 1.6rem;
+  }
+
+  @media (min-width: 800px) {
+    .feature {
+      grid-template-columns: 5fr 7fr;
+      gap: 3rem;
+    }
+
+    .feature.reverse > .text {
+      order: 2;
+    }
+  }
+
+  .pair {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 0;
+  }
+
+  /* The PNGs carry a transparent window shadow: pull the second one up over it. */
+  .pair > :global(picture:last-child) {
+    margin-top: -5%;
+  }
+
+  .features :global(picture) {
+    display: block;
+  }
+
+  .small-cards {
+    margin-top: 5rem;
+  }
+
+  /* Kobo */
+  .kobo {
+    background: var(--bg-raised);
+    border-block: 1px solid var(--border);
+  }
+
+  .kobo .feature {
+    margin-top: 0;
+  }
+
+  .kobo figure {
+    margin: 0;
+  }
+
+  .kobo figcaption {
+    font-size: 0.85rem;
+    padding: 0.6rem 1rem;
+    border-top: 1px solid var(--border);
+  }
+
+  /* Download */
+  .platforms {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+    gap: 1.2rem;
+    margin: 2rem 0 1.5rem;
+  }
+
+  .platform {
+    background: var(--bg-raised);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 1.5rem;
+  }
+
+  .platform ul {
+    display: grid;
+    gap: 0.6rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .platform .button {
+    width: 100%;
+  }
+
+  .size {
+    margin-left: auto;
+    color: var(--muted);
+    font-weight: 400;
+    font-size: 0.85rem;
+  }
+
+  .source {
+    margin-top: 2.5rem;
+    background: var(--bg-raised);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 1rem 1.5rem;
+  }
+
+  .source summary {
+    cursor: pointer;
+    font-weight: 600;
+  }
+
+  .source[open] summary {
+    margin-bottom: 1rem;
+  }
+
+  /* Footer */
+  footer {
+    border-top: 1px solid var(--border);
+    padding-block: 2.5rem;
+    text-align: center;
+  }
+
+  footer p {
+    margin: 0.3rem 0;
+  }
+</style>

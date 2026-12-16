@@ -3,6 +3,8 @@
 An alternative to [Calibre](https://calibre-ebook.com) for managing a library of
 ebooks, comics and manga, written in Rust.
 
+Website and downloads: <https://calibrs.rsseau.fr>
+
 ## Why
 
 Calibre keeps its own internal database and imposes its own folder structure:

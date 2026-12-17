@@ -296,6 +296,7 @@ mod tests {
             added_at: 0,
             meta_locked: false,
             epub_version: None,
+            progress: None,
         }
     }
 

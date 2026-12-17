@@ -41,7 +41,8 @@ const BOOK_COLUMNS: &str = "
     (SELECT group_concat(name, char(31)) FROM (
         SELECT a.name FROM book_authors ba JOIN authors a ON a.id = ba.author_id
         WHERE ba.book_id = b.id ORDER BY ba.position)) AS authors,
-    b.epub_version";
+    b.epub_version,
+    (SELECT fraction FROM reading_positions rp WHERE rp.book_id = b.id)";
 
 const SERIES_ORDER: &str =
     "b.series_index IS NULL, b.series_index, b.chapter IS NULL, b.chapter, b.title COLLATE natsort";
@@ -75,6 +76,7 @@ fn book_from_row(r: &Row) -> rusqlite::Result<Book> {
         added_at: r.get(19)?,
         meta_locked: r.get(20)?,
         epub_version: r.get(22)?,
+        progress: r.get(23)?,
         authors: authors
             .map(|a| a.split('\u{1f}').map(str::to_owned).collect())
             .unwrap_or_default(),
@@ -1003,6 +1005,7 @@ mod tests {
             db.reading_position(id).unwrap(),
             Some(("epubcfi(/6/8!/4/2)".to_owned(), 0.4))
         );
+        assert_eq!(db.book(id).unwrap().progress, Some(0.4));
         db.delete_book_by_path(Path::new("/lib/a.epub")).unwrap();
         assert_eq!(db.reading_position(id).unwrap(), None);
     }

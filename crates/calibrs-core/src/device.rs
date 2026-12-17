@@ -541,6 +541,7 @@ mod tests {
             added_at: 0,
             meta_locked: false,
             epub_version: None,
+            progress: None,
         };
 
         let sent = send_comic(&entry, &device, &default_model().profile(), true).unwrap();
@@ -628,6 +629,7 @@ mod tests {
             added_at: 0,
             meta_locked: false,
             epub_version: None,
+            progress: None,
         }
     }
 

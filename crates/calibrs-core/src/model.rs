@@ -179,6 +179,8 @@ pub struct Book {
     pub meta_locked: bool,
     /// EPUB package version ("2.0", "3.0"…); unknown for other formats.
     pub epub_version: Option<String>,
+    /// Share read (0..1), where the built-in reader or an e-reader left the book.
+    pub progress: Option<f64>,
 }
 
 impl Book {

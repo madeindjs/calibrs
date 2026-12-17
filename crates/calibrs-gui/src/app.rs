@@ -2577,7 +2577,10 @@ pub fn book_card(b: Book, (propose_epub3, propose_cbz): (bool, bool)) -> Card {
         },
         on_device: None,
         read,
-        progress: None,
+        progress: b
+            .progress
+            .filter(|_| b.read_status == ReadStatus::Reading)
+            .map(|p| p as f32),
         title: b.title,
         subtitle,
         cover: b.cover_path,
@@ -2619,6 +2622,7 @@ mod tests {
             added_at: 0,
             meta_locked: false,
             epub_version: Some("2.0".into()),
+            progress: None,
         }
     }
 
@@ -2684,6 +2688,20 @@ mod tests {
             Message::SetReadStatus(7, s) if *s != ReadStatus::Reading => Some(*s),
             _ => None,
         })
+    }
+
+    #[test]
+    fn book_card_shows_progress_only_while_reading() {
+        let with_progress = |status| Book {
+            progress: Some(0.42),
+            ..book(status)
+        };
+        let card = book_card(with_progress(ReadStatus::Reading), (false, false));
+        assert_eq!(card.progress, Some(0.42));
+        for status in [ReadStatus::Unread, ReadStatus::Read] {
+            let card = book_card(with_progress(status), (false, false));
+            assert_eq!(card.progress, None, "{status:?}");
+        }
     }
 
     #[test]

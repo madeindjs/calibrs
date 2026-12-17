@@ -92,7 +92,8 @@ pub struct Card {
     pub pill: Option<String>,
     /// Name of a device that already holds this book (tag in the bottom-left corner).
     pub on_device: Option<String>,
-    /// Fraction read (series) — drawn as a bar under the cover.
+    /// Fraction read: of a book being read, or the share of a series read. Drawn
+    /// as a bar under the cover; books also show it as a percentage.
     pub progress: Option<f32>,
     pub read: bool,
     pub on_press: Message,
@@ -271,6 +272,12 @@ fn single_cover<'a>(
             container(text("✓").size(11))
                 .padding([1, 6])
                 .style(theme::read_badge),
+        );
+    } else if let Some(p) = card.progress.filter(|p| *p > 0.0 && card.pile.is_none()) {
+        top = top.push(
+            container(text(format!("{:.0}%", p * 100.0)).size(11))
+                .padding([1, 6])
+                .style(theme::badge),
         );
     }
     layers = layers.push(top);

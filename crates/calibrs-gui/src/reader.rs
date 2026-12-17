@@ -164,13 +164,15 @@ impl PageViewer {
 }
 
 impl ReaderState {
-    /// Prepare a webview for an EPUB, resuming at `last` (an EPUB CFI). It is created
-    /// in the window by `controller.create_task`.
-    pub fn web(book: &Book, last: Option<String>) -> Self {
+    /// Prepare a webview for an EPUB, resuming at `last`: an EPUB CFI or a chapter
+    /// file, and the share read, used when the location cannot be found. It is
+    /// created in the window by `controller.create_task`.
+    pub fn web(book: &Book, last: Option<(String, f64)>) -> Self {
         let path = book.path.clone();
+        let (location, fraction) = last.unzip();
         let init = format!(
             "window.CALIBRS = {};",
-            serde_json::json!({ "lastLocation": last })
+            serde_json::json!({ "lastLocation": location, "lastFraction": fraction })
         );
         let config = WebViewConfig::default()
             .url(format!("{}index.html", base_url()))

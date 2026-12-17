@@ -150,12 +150,23 @@ pub fn view(app: &App) -> Element<'_, Message> {
     ]
     .spacing(12);
 
+    let kobo = column![
+        toggler(app.config.kobo_sync_progress)
+            .label("Sync reading progress")
+            .on_toggle(Message::ToggleKoboSync),
+        text("When a Kobo is connected, import its read status and reading positions into the library. Statuses only move forward, and a position is taken when the book was read on the Kobo more recently than here. The Kobo itself is never modified.")
+            .size(12)
+            .color(theme::MUTED),
+    ]
+    .spacing(12);
+
     scrollable(
         column![
             card("General", general),
             card("UI", ui),
             card("Reader", readers(app)),
             card("Ebooks format", formats),
+            card("Kobo", kobo),
             card("Libraries", libraries(app)),
         ]
         .spacing(16)

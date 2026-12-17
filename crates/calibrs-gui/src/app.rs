@@ -9,13 +9,13 @@ use calibrs_core::device::{self, ComicProfile, Device, DeviceBook, KoboModel};
 use calibrs_core::model::*;
 use calibrs_core::pages::{PagePreview, PageSource};
 use calibrs_core::scan::{self, ScanEvent, ScanSummary};
-use calibrs_core::{Db, edit, launcher};
+use calibrs_core::{Db, edit, kobo, launcher};
 use iced::futures::SinkExt;
 use iced::widget::operation::{self, AbsoluteOffset};
 use iced::widget::scrollable::Viewport;
 use iced::{Subscription, Task, keyboard, window};
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -217,6 +217,9 @@ pub enum Message {
 
     DevicesChanged(Vec<Device>),
     DeviceBooksLoaded(PathBuf, Vec<DeviceBook>),
+    ToggleKoboSync(bool),
+    /// Number of books whose progress was imported from a Kobo.
+    KoboSynced(Result<usize, String>),
 
     HoverBook(PathBuf),
     /// The cursor left the card of this book.
@@ -1043,6 +1046,35 @@ impl App {
         )
     }
 
+    /// Import the reading progress of the device mounted at `mount` in the background,
+    /// once its books are listed (they are matched to the library by their metadata).
+    fn sync_kobo(&self, mount: &Path) -> Task<Message> {
+        let Some(books) = self.device_books.get(mount).cloned() else {
+            return Task::none();
+        };
+        if !self.config.kobo_sync_progress {
+            return Task::none();
+        }
+        let mount = mount.to_owned();
+        let db_path = self.paths.db.clone();
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || {
+                    let progress = match kobo::read_progress(&mount) {
+                        // A Kobo recognised by `.kobo/version` alone has no database.
+                        Err(calibrs_core::Error::NotFound) => return Ok(0),
+                        r => r?,
+                    };
+                    kobo::import_progress(&Db::open(&db_path)?, &progress, &books)
+                })
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| e.to_string())
+            },
+            Message::KoboSynced,
+        )
+    }
+
     /// Whether the book is an EPUB or a comic that a connected device does not have yet.
     pub fn can_send(&self, book: &Book) -> bool {
         !self.devices.is_empty()
@@ -1338,13 +1370,13 @@ impl App {
                         if !b.path.exists() {
                             return Err(calibrs_core::Error::NotFound);
                         }
-                        let last = db.reading_position(id)?.map(|(location, _)| location);
+                        let last = db.reading_position(id)?;
                         Some(match b.format {
                             Format::Epub => (ReaderState::web(&b, last), None),
                             _ => {
                                 let rtl =
                                     self.library_kind(b.library_id) == Some(LibraryKind::Manga);
-                                let page = last.and_then(|l| l.parse().ok()).unwrap_or(0);
+                                let page = last.and_then(|(l, _)| l.parse().ok()).unwrap_or(0);
                                 (ReaderState::pages(&b, rtl), Some((b.path.clone(), page)))
                             }
                         })
@@ -2038,11 +2070,32 @@ impl App {
             Message::DeviceBooksLoaded(mount, books) => {
                 self.loading_devices.remove(&mount);
                 if self.devices.iter().any(|d| d.mount == mount) {
-                    self.device_books.insert(mount, books);
+                    self.device_books.insert(mount.clone(), books);
                     self.refresh_device_keys();
                     self.reload();
+                    return self.sync_kobo(&mount);
                 }
             }
+            Message::ToggleKoboSync(on) => {
+                self.config.kobo_sync_progress = on;
+                self.save_config();
+                let mounts: Vec<PathBuf> = self.devices.iter().map(|d| d.mount.clone()).collect();
+                return Task::batch(mounts.iter().map(|m| self.sync_kobo(m)));
+            }
+            Message::KoboSynced(result) => match result {
+                Ok(0) => {}
+                Ok(n) => {
+                    let s = if n == 1 { "" } else { "s" };
+                    self.status = Some(format!(
+                        "Reading progress of {n} book{s} imported from the Kobo"
+                    ));
+                    self.reload();
+                }
+                Err(e) => {
+                    tracing::warn!("Kobo progress: {e}");
+                    self.status = Some(format!("Could not read the Kobo's reading progress: {e}"));
+                }
+            },
             Message::HoverBook(path) => {
                 self.hovered = Some(path);
                 self.hover_generation += 1;

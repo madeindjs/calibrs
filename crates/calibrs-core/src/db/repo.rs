@@ -616,14 +616,42 @@ impl Db {
     /// Remember where the built-in reader is in a book: `location` is an EPUB CFI,
     /// or a page index for comics and PDFs; `fraction` is the share read.
     pub fn set_reading_position(&self, book_id: Id, location: &str, fraction: f64) -> Result<()> {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64);
+        self.set_reading_position_at(book_id, location, fraction, now)
+    }
+
+    /// Like `set_reading_position`, for a position reached at `at` (seconds since
+    /// the epoch), e.g. on an e-reader.
+    pub fn set_reading_position_at(
+        &self,
+        book_id: Id,
+        location: &str,
+        fraction: f64,
+        at: i64,
+    ) -> Result<()> {
         self.conn.execute(
-            "INSERT INTO reading_positions (book_id, location, fraction) VALUES (?1, ?2, ?3)
+            "INSERT INTO reading_positions (book_id, location, fraction, updated_at)
+             VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT (book_id) DO UPDATE SET
                 location = excluded.location, fraction = excluded.fraction,
-                updated_at = unixepoch()",
-            params![book_id, location, fraction.clamp(0.0, 1.0)],
+                updated_at = excluded.updated_at",
+            params![book_id, location, fraction.clamp(0.0, 1.0), at],
         )?;
         Ok(())
+    }
+
+    /// When the reading position of a book was last saved (seconds since the epoch).
+    pub fn reading_position_updated_at(&self, book_id: Id) -> Result<Option<i64>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT updated_at FROM reading_positions WHERE book_id = ?1",
+                [book_id],
+                |r| r.get(0),
+            )
+            .optional()?)
     }
 
     /// Where the built-in reader left a book, if it was ever opened there.

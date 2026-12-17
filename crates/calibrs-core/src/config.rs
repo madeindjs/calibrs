@@ -66,6 +66,8 @@ pub struct Config {
     /// How comics were last prepared for each Kobo, by serial number
     /// (`default` for a device without one).
     pub kobo_comics: BTreeMap<String, ComicProfile>,
+    /// Import read status and reading positions from a connected Kobo.
+    pub kobo_sync_progress: bool,
 }
 
 impl Default for Config {
@@ -81,6 +83,7 @@ impl Default for Config {
             propose_cbz: false,
             table_columns: Vec::new(),
             kobo_comics: BTreeMap::new(),
+            kobo_sync_progress: false,
         }
     }
 }

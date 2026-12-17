@@ -47,6 +47,11 @@ opposite stance:
 
   *Sending a comic to a Kobo Libra 2 (click to watch).*
 
+  With **Settings → Kobo → Sync reading progress**, connecting a Kobo imports
+  what you read on it: books are marked as being read or read, and the built-in
+  reader resumes at the chapter (EPUB) or page (comics) where you stopped on the
+  Kobo, when that is more recent. The Kobo itself is never modified.
+
 Out of scope: calibrs is about **library management first**. Books can be read in
 a simple built-in reader, or open in the system default application or a command
 you configure per format. There is no built-in editor.

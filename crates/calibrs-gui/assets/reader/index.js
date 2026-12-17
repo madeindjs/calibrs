@@ -174,7 +174,12 @@ const main = async () => {
     view.renderer.setAttribute('max-column-count', '2')
     view.renderer.setStyles?.(css)
     document.getElementById('message').hidden = true
-    await view.init({ lastLocation: window.CALIBRS?.lastLocation, showTextStart: true })
+    // A chapter imported from an e-reader may not be found: resume at the share read.
+    const { lastLocation, lastFraction } = window.CALIBRS ?? {}
+    const resume = lastLocation && view.resolveNavigation(lastLocation) ? lastLocation
+        : Number.isFinite(lastFraction) && lastFraction > 0 ? { fraction: lastFraction }
+        : null
+    await view.init({ lastLocation: resume, showTextStart: true })
     restored = true
     post({ type: 'ready' })
     report(view.lastLocation)

@@ -12,6 +12,7 @@ mod comic_epub;
 pub mod config;
 pub mod device;
 pub mod edit;
+pub mod kobo;
 pub mod launcher;
 pub mod organize;
 pub mod pages;

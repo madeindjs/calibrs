@@ -79,6 +79,20 @@ you configure per format. There is no built-in editor.
 
 ## Usage
 
+Prebuilt binaries are on the [releases page](https://github.com/madeindjs/calibrs/releases).
+To build from source you need a Rust toolchain and a C++ compiler (for the bundled
+unrar library). On Linux, also install the GTK 3 and WebKitGTK 4.1 development
+packages used by the reader's webview and the file dialogs. On Debian and Ubuntu:
+
+```sh
+sudo apt-get install build-essential pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev \
+  libsoup-3.0-dev libjavascriptcoregtk-4.1-dev libxkbcommon-dev
+```
+
+Other distributions ship the same libraries under their own package names. Without
+them the build stops with `The system library glib-2.0 required by crate glib-sys
+was not found`. Then:
+
 ```sh
 cargo run --release --bin calibrs
 ```

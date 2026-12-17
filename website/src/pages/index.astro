@@ -283,7 +283,13 @@ const principles = [
 
         <details class="source">
           <summary>Build from source</summary>
-          <p class="muted">You need a Rust toolchain. On Linux, also install the GTK and WebKitGTK development packages.</p>
+          <p class="muted">
+            You need a Rust toolchain and a C++ compiler. On Linux, also install the GTK 3 and
+            WebKitGTK 4.1 development packages. On Debian and Ubuntu:
+          </p>
+          <pre><code>sudo apt-get install build-essential pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev \
+  libsoup-3.0-dev libjavascriptcoregtk-4.1-dev libxkbcommon-dev</code></pre>
+          <p class="muted">Other distributions ship the same libraries under their own package names. Then:</p>
           <pre><code>git clone {REPO_URL}.git
 cd calibrs
 cargo run --release --bin calibrs</code></pre>

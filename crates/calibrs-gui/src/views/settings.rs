@@ -160,18 +160,22 @@ pub fn view(app: &App) -> Element<'_, Message> {
     ]
     .spacing(12);
 
+    // The column is capped in width: center it in the window.
     scrollable(
-        column![
-            card("General", general),
-            card("UI", ui),
-            card("Reader", readers(app)),
-            card("Ebooks format", formats),
-            card("Kobo", kobo),
-            card("Libraries", libraries(app)),
-        ]
-        .spacing(16)
-        .padding([0, 20])
-        .max_width(900),
+        container(
+            column![
+                card("General", general),
+                card("UI", ui),
+                card("Reader", readers(app)),
+                card("Ebooks format", formats),
+                card("Kobo", kobo),
+                card("Libraries", libraries(app)),
+            ]
+            .spacing(16)
+            .padding([0, 20])
+            .max_width(900),
+        )
+        .center_x(Length::Fill),
     )
     .height(Length::Fill)
     .into()

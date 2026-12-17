@@ -30,6 +30,8 @@ pub enum Route {
     /// Metadata editor for the books of the screen it was opened from.
     Table(TableScope),
     Settings,
+    /// Version, licence and links to the project.
+    About,
     /// The library folders, one tile each.
     Libraries,
     /// Form adding a library folder.
@@ -95,6 +97,7 @@ impl TableScope {
             Route::Table(scope) => *scope,
             Route::Home
             | Route::Settings
+            | Route::About
             | Route::Libraries
             | Route::AddLibrary
             | Route::LibrarySettings(_)
@@ -207,6 +210,8 @@ pub enum Message {
     /// "Custom" chosen among the organize formats: show the editor.
     OrganizeCustom,
     RevealLibrary(Id),
+    /// Open a web page in the default browser.
+    OpenLink(String),
     OrganizeLibrary(Id),
     LibraryOrganized(Result<(usize, usize), String>),
     RescanAll,
@@ -787,6 +792,7 @@ impl App {
                 path.push(("Reading".to_owned(), Some(route.clone())));
             }
             Route::Settings => path.push(("Settings".to_owned(), Some(route.clone()))),
+            Route::About => path.push(("About".to_owned(), Some(route.clone()))),
             Route::Libraries => path.push(("Libraries".to_owned(), Some(route.clone()))),
             Route::AddLibrary => {
                 self.trail(&Route::Libraries, path);
@@ -928,7 +934,7 @@ impl App {
                     cards.push(add_library_card());
                     self.cards = cards;
                 }
-                Route::Settings | Route::AddLibrary => {}
+                Route::Settings | Route::About | Route::AddLibrary => {}
                 Route::LibrarySettings(id) => {
                     let Some(lib) = self.libraries.iter().find(|l| l.id == *id) else {
                         return Err(calibrs_core::Error::NotFound);
@@ -1951,6 +1957,10 @@ impl App {
                 ));
             }
             Message::OrganizeCustom => self.organize_custom = true,
+            Message::OpenLink(url) => {
+                let r = launcher::open_link(&url);
+                self.report(r);
+            }
             Message::RevealLibrary(id) => {
                 if let Some(lib) = self.libraries.iter().find(|l| l.id == id) {
                     let r = launcher::reveal(&lib.root_path);
@@ -2147,6 +2157,8 @@ impl App {
             Subscription::run(device_stream),
             Subscription::run(crate::app_menu::settings_requests)
                 .map(|()| Message::Navigate(Route::Settings)),
+            Subscription::run(crate::app_menu::about_requests)
+                .map(|()| Message::Navigate(Route::About)),
         ];
         if self.anim_elapsed.is_finite() {
             subscriptions.push(iced::window::frames().map(Message::Frame));

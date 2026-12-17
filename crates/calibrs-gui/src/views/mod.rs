@@ -1,5 +1,6 @@
 //! View functions: each renders a part of the window from `&App`.
 
+pub mod about;
 pub mod backdrop;
 pub mod book_detail;
 pub mod book_fx;
@@ -121,6 +122,7 @@ fn main_content(app: &App) -> Element<'_, Message> {
         Route::SeriesDetail(_) => hover_backdrop(app, series_detail::view(app)),
         Route::BookDetail(_) => book_detail::view(app),
         Route::Settings => settings::view(app),
+        Route::About => about::view(app),
         Route::AddLibrary => libraries::add_page(app),
         Route::LibrarySettings(id) => libraries::settings_view(app, *id),
         Route::Reader(_) => reader::view(app),

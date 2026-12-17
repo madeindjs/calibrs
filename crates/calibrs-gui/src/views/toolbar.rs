@@ -84,6 +84,7 @@ fn more_menu(app: &App) -> Element<'_, Message> {
             ),
             entry("Libraries", Route::Libraries, app.route.is_libraries()),
             entry("Settings", Route::Settings, app.route == Route::Settings),
+            entry("About", Route::About, app.route == Route::About),
         ]
         .spacing(2),
     )
@@ -102,7 +103,9 @@ fn more_menu(app: &App) -> Element<'_, Message> {
 /// the same share of the width so the search stays centered in the window.
 pub fn view(app: &App) -> Element<'_, Message> {
     let search: Element<'_, Message> =
-        if !(matches!(app.route, Route::Settings | Route::Reader(_)) || app.route.is_libraries()) {
+        if !(matches!(app.route, Route::Settings | Route::About | Route::Reader(_))
+            || app.route.is_libraries())
+        {
             text_input("Search title, author, series…", &app.search)
                 .on_input(Message::SearchChanged)
                 .padding([7, 12])

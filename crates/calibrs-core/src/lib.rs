@@ -18,4 +18,5 @@ pub mod organize;
 pub mod pages;
 pub mod scan;
 pub mod series;
+mod sync;
 pub mod thumbs;

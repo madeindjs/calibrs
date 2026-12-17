@@ -357,7 +357,7 @@ pub(crate) fn rewrite_zip(
             out.write_all(data)?;
         }
         let file = out.finish()?;
-        file.sync_all()?;
+        crate::sync::sync_file(&file)?;
         drop(file);
 
         // Never replace the original with something we cannot read back.

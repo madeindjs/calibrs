@@ -433,7 +433,7 @@ fn write_kepub(book: &Path, epub: &[u8], device: &Device) -> Result<PathBuf> {
     let write = || -> Result<()> {
         let mut file = std::fs::File::create(&tmp)?;
         std::io::Write::write_all(&mut file, &converted.epub)?;
-        file.sync_all()?;
+        crate::sync::sync_file(&file)?;
         let mut zip = zip::ZipArchive::new(std::fs::File::open(&tmp)?)?;
         if zip.by_name("mimetype").is_err() {
             return Err(invalid("converted book has no mimetype entry".into()));

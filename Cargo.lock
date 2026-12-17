@@ -637,6 +637,7 @@ dependencies = [
  "hayro",
  "image",
  "kepubverto",
+ "libc",
  "lopdf",
  "natord",
  "notify-debouncer-full",

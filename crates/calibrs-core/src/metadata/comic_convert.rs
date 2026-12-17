@@ -66,7 +66,7 @@ pub(crate) fn build_cbz(
         fill(&mut out)?;
         let expected = out.count;
         let file = out.zip.finish()?;
-        file.sync_all()?;
+        crate::sync::sync_file(&file)?;
         drop(file);
 
         let invalid = |reason: &str| Error::Invalid {

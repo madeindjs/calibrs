@@ -121,7 +121,8 @@ pub const ANIMATION_TOTAL: f32 = crate::views::grid::PILE_REVEAL
 
 #[derive(Debug, Clone)]
 pub enum Message {
-    DockIcon,
+    /// The window exists: macOS tweaks that winit would reset while launching.
+    Launched,
     Navigate(Route),
     Frame(Instant),
     MenuToggle(bool),
@@ -619,9 +620,10 @@ impl App {
         // Pick up changes made while the app was closed.
         let ids: Vec<Id> = app.libraries.iter().map(|l| l.id).collect();
         let tasks = ids.into_iter().map(|id| app.start_scan(id));
-        // The Dock icon must be set once the window exists: winit resets it while launching.
-        let dock = iced::window::oldest().and_then(|_| Task::done(Message::DockIcon));
-        let task = Task::batch(tasks.chain(std::iter::once(dock)).collect::<Vec<_>>());
+        // The Dock icon and menu must be set once the window exists: winit resets them
+        // while launching.
+        let launched = iced::window::oldest().and_then(|_| Task::done(Message::Launched));
+        let task = Task::batch(tasks.chain(std::iter::once(launched)).collect::<Vec<_>>());
         (app, task)
     }
 
@@ -1304,7 +1306,10 @@ impl App {
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
         match message {
-            Message::DockIcon => crate::dock::set_icon(include_bytes!("../../../assets/logo.png")),
+            Message::Launched => {
+                crate::dock::set_icon(include_bytes!("../../../assets/logo.png"));
+                crate::app_menu::install();
+            }
             Message::Navigate(route) => return self.navigate(route),
             Message::Frame(now) => {
                 let start = *self.anim_start.get_or_insert(now);
@@ -2138,7 +2143,11 @@ impl App {
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
-        let mut subscriptions = vec![Subscription::run(device_stream)];
+        let mut subscriptions = vec![
+            Subscription::run(device_stream),
+            Subscription::run(crate::app_menu::settings_requests)
+                .map(|()| Message::Navigate(Route::Settings)),
+        ];
         if self.anim_elapsed.is_finite() {
             subscriptions.push(iced::window::frames().map(Message::Frame));
         }

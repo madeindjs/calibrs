@@ -1,4 +1,5 @@
 mod app;
+mod app_menu;
 mod dock;
 mod reader;
 mod table;

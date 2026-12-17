@@ -629,7 +629,7 @@ dependencies = [
 
 [[package]]
 name = "calibrs-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "comically-core",
  "directories",
@@ -659,7 +659,7 @@ dependencies = [
 
 [[package]]
 name = "calibrs-gui"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "calibrs-core",
  "iced",

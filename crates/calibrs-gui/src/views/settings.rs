@@ -157,6 +157,12 @@ pub fn view(app: &App) -> Element<'_, Message> {
         text("When a Kobo is connected, import its read status and reading positions into the library. Statuses only move forward, and a position is taken when the book was read on the Kobo more recently than here. The Kobo itself is never modified.")
             .size(12)
             .color(theme::MUTED),
+        toggler(app.config.kobo_sync_series)
+            .label("Sync series")
+            .on_toggle(Message::ToggleKoboSeries),
+        text("The Kobo ignores the series stored in books copied onto it. When a Kobo is connected, write the series read from its books into the Kobo's database (.kobo/KoboReader.sqlite), as calibre does. This updates the Kobo's database. Books sent during a connection get their series on the next one, once the Kobo has imported them.")
+            .size(12)
+            .color(theme::MUTED),
     ]
     .spacing(12);
 

@@ -224,8 +224,10 @@ pub enum Message {
     DevicesChanged(Vec<Device>),
     DeviceBooksLoaded(PathBuf, Vec<DeviceBook>),
     ToggleKoboSync(bool),
+    ToggleKoboSeries(bool),
     /// Number of books whose progress was imported from a Kobo.
     KoboSynced(Result<usize, String>),
+    KoboSeriesWritten(Result<usize, String>),
 
     HoverBook(PathBuf),
     /// The cursor left the card of this book.
@@ -1080,6 +1082,31 @@ impl App {
                 .map_err(|e| e.to_string())
             },
             Message::KoboSynced,
+        )
+    }
+
+    /// Write the series of the books on the device mounted at `mount` into its
+    /// database in the background: the Kobo does not read them from the files.
+    fn write_kobo_series(&self, mount: &Path) -> Task<Message> {
+        let Some(books) = self.device_books.get(mount).cloned() else {
+            return Task::none();
+        };
+        if !self.config.kobo_sync_series {
+            return Task::none();
+        }
+        let mount = mount.to_owned();
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || match kobo::write_series(&mount, &books) {
+                    // A Kobo recognised by `.kobo/version` alone has no database.
+                    Err(calibrs_core::Error::NotFound) => Ok(0),
+                    r => r,
+                })
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| e.to_string())
+            },
+            Message::KoboSeriesWritten,
         )
     }
 
@@ -2088,7 +2115,7 @@ impl App {
                     self.device_books.insert(mount.clone(), books);
                     self.refresh_device_keys();
                     self.reload();
-                    return self.sync_kobo(&mount);
+                    return Task::batch([self.sync_kobo(&mount), self.write_kobo_series(&mount)]);
                 }
             }
             Message::ToggleKoboSync(on) => {
@@ -2109,6 +2136,23 @@ impl App {
                 Err(e) => {
                     tracing::warn!("Kobo progress: {e}");
                     self.status = Some(format!("Could not read the Kobo's reading progress: {e}"));
+                }
+            },
+            Message::ToggleKoboSeries(on) => {
+                self.config.kobo_sync_series = on;
+                self.save_config();
+                let mounts: Vec<PathBuf> = self.devices.iter().map(|d| d.mount.clone()).collect();
+                return Task::batch(mounts.iter().map(|m| self.write_kobo_series(m)));
+            }
+            Message::KoboSeriesWritten(result) => match result {
+                Ok(0) => {}
+                Ok(n) => {
+                    let s = if n == 1 { "" } else { "s" };
+                    self.status = Some(format!("Series of {n} book{s} written to the Kobo"));
+                }
+                Err(e) => {
+                    tracing::warn!("Kobo series: {e}");
+                    self.status = Some(format!("Could not write the series to the Kobo: {e}"));
                 }
             },
             Message::HoverBook(path) => {

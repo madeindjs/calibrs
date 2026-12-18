@@ -153,6 +153,9 @@ pub struct DeviceBook {
     pub path: PathBuf,
     pub title: String,
     pub authors: Vec<String>,
+    /// Series read from the file, with the position in it.
+    pub series: Option<String>,
+    pub series_index: Option<f32>,
     pub format: Format,
     pub size: u64,
     /// Modification time (seconds since the epoch).
@@ -206,6 +209,8 @@ pub fn list_books(mount: &Path, covers_dir: &Path) -> Vec<DeviceBook> {
                 path,
                 title,
                 authors: meta.authors,
+                series: meta.series,
+                series_index: meta.series_index,
                 format,
                 size,
                 mtime,

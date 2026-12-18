@@ -68,6 +68,8 @@ pub struct Config {
     pub kobo_comics: BTreeMap<String, ComicProfile>,
     /// Import read status and reading positions from a connected Kobo.
     pub kobo_sync_progress: bool,
+    /// Write the series of the books on a connected Kobo into its database.
+    pub kobo_sync_series: bool,
 }
 
 impl Default for Config {
@@ -84,6 +86,7 @@ impl Default for Config {
             table_columns: Vec::new(),
             kobo_comics: BTreeMap::new(),
             kobo_sync_progress: false,
+            kobo_sync_series: false,
         }
     }
 }

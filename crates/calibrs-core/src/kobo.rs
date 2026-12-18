@@ -8,6 +8,7 @@ use crate::model::{Book, Format, ReadStatus};
 use crate::{Error, Result};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use unicode_normalization::UnicodeNormalization;
 
 /// Where the Kobo sees its internal storage; `ContentID`s of sideloaded books
 /// are `file://` URLs below it.
@@ -161,7 +162,7 @@ pub fn write_series(mount: &Path, device_books: &[DeviceBook]) -> Result<usize> 
             },
         ))?;
         for (id, series, number) in rows {
-            let Some(&(name, index)) = wanted.get(&id) else {
+            let Some(&(name, index)) = wanted.get(&nfc(&id)) else {
                 continue;
             };
             let new_number = index.map(series_number);
@@ -183,14 +184,22 @@ pub fn write_series(mount: &Path, device_books: &[DeviceBook]) -> Result<usize> 
     Ok(changed)
 }
 
-/// `ContentID` the Kobo gives the file at `path`, below the mount point.
+/// `ContentID` the Kobo gives the file at `path`, below the mount point, in
+/// NFC (see [`nfc`]).
 fn content_id(mount: &Path, path: &Path) -> Option<String> {
     let rel = path.strip_prefix(mount).ok()?;
     let parts: Vec<_> = rel
         .components()
         .map(|c| c.as_os_str().to_str())
         .collect::<Option<_>>()?;
-    Some(format!("{ONBOARD}{}", parts.join("/")))
+    Some(nfc(&format!("{ONBOARD}{}", parts.join("/"))))
+}
+
+/// The Kobo stores file names composed (`é` is one character), while macOS
+/// lists the files of the device decomposed (`e` and a combining accent):
+/// names are compared in the composed form (NFC).
+fn nfc(s: &str) -> String {
+    s.nfc().collect()
 }
 
 /// `3.0` → `3`, `1.5` → `1.5`: how the Kobo shows a position in a series.
@@ -239,8 +248,11 @@ pub fn import_progress(
     progress: &[KoboProgress],
     device_books: &[DeviceBook],
 ) -> Result<usize> {
-    let on_device: HashMap<&Path, &DeviceBook> =
-        device_books.iter().map(|b| (b.path.as_path(), b)).collect();
+    let path_key = |p: &Path| nfc(&p.to_string_lossy());
+    let on_device: HashMap<String, &DeviceBook> = device_books
+        .iter()
+        .map(|b| (path_key(&b.path), b))
+        .collect();
     let mut library: HashMap<String, Vec<Book>> = HashMap::new();
     for book in db.books(&BookQuery::default())? {
         library
@@ -251,7 +263,7 @@ pub fn import_progress(
     db.transaction(|db| {
         let mut changed = 0;
         for p in progress.iter().filter(|p| p.status != ReadStatus::Unread) {
-            let key = match on_device.get(p.path.as_path()) {
+            let key = match on_device.get(&path_key(&p.path)) {
                 Some(b) => match_key(&b.title, &b.authors),
                 None => match_key(&p.title, &p.authors),
             };
@@ -425,6 +437,30 @@ mod tests {
                 (Some("Kept"), Some("2"), Some("Kept"), 2.0),
             ]
         );
+    }
+
+    #[test]
+    fn matches_decomposed_file_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let mount = dir.path();
+        std::fs::create_dir_all(mount.join(".kobo")).unwrap();
+        let db = mount.join(".kobo/KoboReader.sqlite");
+        // The Kobo stores "défilé" composed...
+        rusqlite::Connection::open(&db)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE content (ContentID TEXT, ContentType TEXT, Series TEXT, SeriesNumber TEXT);
+                 INSERT INTO content VALUES ('file:///mnt/onboard/calibrs/Un d\u{e9}fil\u{e9}.kepub.epub', '6', NULL, NULL);",
+            )
+            .unwrap();
+        // ...while macOS lists it decomposed.
+        let books = [device_book(
+            mount,
+            "calibrs/Un de\u{301}file\u{301}.kepub.epub",
+            Some("Le Cycle des Robots"),
+            Some(2.0),
+        )];
+        assert_eq!(write_series(mount, &books).unwrap(), 1);
     }
 
     #[test]

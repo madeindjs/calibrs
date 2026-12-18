@@ -1,5 +1,6 @@
-//! Reading progress kept by a Kobo in `.kobo/KoboReader.sqlite`, imported into
-//! the library's reading state. The device is only read, never written to.
+//! The Kobo's own database, `.kobo/KoboReader.sqlite`: reading progress is
+//! imported from it into the library's reading state, and the series of the
+//! sideloaded books are written into it (the only change calibrs makes to it).
 
 use crate::db::{BookQuery, Db};
 use crate::device::{DeviceBook, match_key};
@@ -7,6 +8,7 @@ use crate::model::{Book, Format, ReadStatus};
 use crate::{Error, Result};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use unicode_normalization::UnicodeNormalization;
 
 /// Where the Kobo sees its internal storage; `ContentID`s of sideloaded books
 /// are `file://` URLs below it.
@@ -88,6 +90,127 @@ pub fn read_progress(mount: &Path) -> Result<Vec<KoboProgress>> {
     Ok(out)
 }
 
+/// Write the series of the books stored on the Kobo mounted at `mount` into its
+/// database, and return how many books changed. Stock firmware never reads the
+/// series of a sideloaded book from the file, so the driver of calibre fills it
+/// in the same way.
+///
+/// The series is read from the file on the device (`device_books`). A book is
+/// only touched when its file has a series that the database does not show yet;
+/// a book the Kobo has not imported has no row and is updated on a later
+/// connection.
+pub fn write_series(mount: &Path, device_books: &[DeviceBook]) -> Result<usize> {
+    let path = mount.join(".kobo/KoboReader.sqlite");
+    if !path.is_file() {
+        return Err(Error::NotFound);
+    }
+    let wanted: HashMap<String, (&str, Option<f32>)> = device_books
+        .iter()
+        .filter_map(|b| {
+            let series = b
+                .series
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())?;
+            Some((content_id(mount, &b.path)?, (series, b.series_index)))
+        })
+        .collect();
+    if wanted.is_empty() {
+        return Ok(0);
+    }
+
+    let mut conn = rusqlite::Connection::open_with_flags(
+        &path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    let columns: Vec<String> = conn
+        .prepare("SELECT name FROM pragma_table_info('content')")?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let has = |c: &str| columns.iter().any(|n| n == c);
+    if !has("Series") || !has("SeriesNumber") {
+        // Firmware too old to show series.
+        return Ok(0);
+    }
+    let (has_id, has_float) = (has("SeriesID"), has("SeriesNumberFloat"));
+
+    let tx = conn.transaction()?;
+    let mut changed = 0;
+    {
+        let mut select = tx.prepare(
+            "SELECT ContentID, Series, SeriesNumber FROM content
+             WHERE ContentType = 6 AND ContentID LIKE 'file:///mnt/onboard/%'",
+        )?;
+        let rows = select
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, Option<String>>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut update = tx.prepare(&format!(
+            "UPDATE content SET Series = ?1, SeriesNumber = ?2{}{}
+             WHERE ContentType = 6 AND ContentID = ?4",
+            if has_id { ", SeriesID = ?1" } else { "" },
+            if has_float {
+                ", SeriesNumberFloat = ?3"
+            } else {
+                ""
+            },
+        ))?;
+        for (id, series, number) in rows {
+            let Some(&(name, index)) = wanted.get(&nfc(&id)) else {
+                continue;
+            };
+            let new_number = index.map(series_number);
+            if series.as_deref() == Some(name) && number == new_number {
+                continue;
+            }
+            update.execute(rusqlite::params![
+                name,
+                new_number,
+                index.map_or(0.0, f64::from),
+                id
+            ])?;
+            changed += 1;
+        }
+    }
+    tx.commit()?;
+    // Merge the write-ahead log into the database before the device is ejected.
+    conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+    Ok(changed)
+}
+
+/// `ContentID` the Kobo gives the file at `path`, below the mount point, in
+/// NFC (see [`nfc`]).
+fn content_id(mount: &Path, path: &Path) -> Option<String> {
+    let rel = path.strip_prefix(mount).ok()?;
+    let parts: Vec<_> = rel
+        .components()
+        .map(|c| c.as_os_str().to_str())
+        .collect::<Option<_>>()?;
+    Some(nfc(&format!("{ONBOARD}{}", parts.join("/"))))
+}
+
+/// The Kobo stores file names composed (`é` is one character), while macOS
+/// lists the files of the device decomposed (`e` and a combining accent):
+/// names are compared in the composed form (NFC).
+fn nfc(s: &str) -> String {
+    s.nfc().collect()
+}
+
+/// `3.0` → `3`, `1.5` → `1.5`: how the Kobo shows a position in a series.
+fn series_number(index: f32) -> String {
+    if index.fract() == 0.0 {
+        format!("{}", index as i64)
+    } else {
+        index.to_string()
+    }
+}
+
 /// `OEBPS/Text/ch1.xhtml#kobo.31.3` → `OEBPS/Text/ch1.xhtml`: the `kobo.*` spans
 /// only exist in the KEPUB, not in the library's EPUB.
 fn chapter_file(bookmark: &str) -> Option<String> {
@@ -125,8 +248,11 @@ pub fn import_progress(
     progress: &[KoboProgress],
     device_books: &[DeviceBook],
 ) -> Result<usize> {
-    let on_device: HashMap<&Path, &DeviceBook> =
-        device_books.iter().map(|b| (b.path.as_path(), b)).collect();
+    let path_key = |p: &Path| nfc(&p.to_string_lossy());
+    let on_device: HashMap<String, &DeviceBook> = device_books
+        .iter()
+        .map(|b| (path_key(&b.path), b))
+        .collect();
     let mut library: HashMap<String, Vec<Book>> = HashMap::new();
     for book in db.books(&BookQuery::default())? {
         library
@@ -137,7 +263,7 @@ pub fn import_progress(
     db.transaction(|db| {
         let mut changed = 0;
         for p in progress.iter().filter(|p| p.status != ReadStatus::Unread) {
-            let key = match on_device.get(p.path.as_path()) {
+            let key = match on_device.get(&path_key(&p.path)) {
                 Some(b) => match_key(&b.title, &b.authors),
                 None => match_key(&p.title, &p.authors),
             };
@@ -226,6 +352,144 @@ mod tests {
                 last_read: Some(1_797_434_985),
             }]
         );
+    }
+
+    fn device_book(
+        mount: &Path,
+        rel: &str,
+        series: Option<&str>,
+        index: Option<f32>,
+    ) -> DeviceBook {
+        DeviceBook {
+            path: mount.join(rel),
+            title: rel.into(),
+            authors: vec![],
+            series: series.map(str::to_owned),
+            series_index: index,
+            format: Format::Epub,
+            size: 0,
+            mtime: 0,
+            cover: None,
+        }
+    }
+
+    #[test]
+    fn writes_series_of_sideloaded_books() {
+        let dir = tempfile::tempdir().unwrap();
+        let mount = dir.path();
+        std::fs::create_dir_all(mount.join(".kobo")).unwrap();
+        let db = mount.join(".kobo/KoboReader.sqlite");
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        conn.execute_batch(
+            "PRAGMA journal_mode = WAL;
+             CREATE TABLE content (ContentID TEXT, ContentType TEXT, Series TEXT,
+                SeriesNumber TEXT, SeriesID TEXT, SeriesNumberFloat REAL);
+             INSERT INTO content VALUES ('file:///mnt/onboard/calibrs/Dune.kepub.epub', '6',
+                 NULL, NULL, NULL, 0);
+             INSERT INTO content VALUES ('file:///mnt/onboard/calibrs/Dune.kepub.epub!!c.xhtml',
+                 '9', NULL, NULL, NULL, 0);
+             INSERT INTO content VALUES ('file:///mnt/onboard/calibrs/Akira 1.5.kepub.epub', '6',
+                 NULL, NULL, NULL, 0);
+             INSERT INTO content VALUES ('file:///mnt/onboard/calibrs/Solo.kepub.epub', '6',
+                 'Kept', '2', 'Kept', 2);",
+        )
+        .unwrap();
+        drop(conn);
+
+        let books = [
+            device_book(mount, "calibrs/Dune.kepub.epub", Some("Dune"), Some(1.0)),
+            device_book(
+                mount,
+                "calibrs/Akira 1.5.kepub.epub",
+                Some("Akira"),
+                Some(1.5),
+            ),
+            // No series in the file: the database is left alone.
+            device_book(mount, "calibrs/Solo.kepub.epub", None, None),
+            // Not imported by the Kobo yet.
+            device_book(mount, "calibrs/New.kepub.epub", Some("New"), Some(1.0)),
+        ];
+        assert_eq!(write_series(mount, &books).unwrap(), 2);
+        assert_eq!(write_series(mount, &books).unwrap(), 0, "nothing new");
+
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        type Row = (Option<String>, Option<String>, Option<String>, f64);
+        let series: Vec<Row> = conn
+            .prepare(
+                "SELECT Series, SeriesNumber, SeriesID, SeriesNumberFloat
+                 FROM content ORDER BY rowid",
+            )
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let series: Vec<_> = series
+            .iter()
+            .map(|r| (r.0.as_deref(), r.1.as_deref(), r.2.as_deref(), r.3))
+            .collect();
+        assert_eq!(
+            series,
+            vec![
+                (Some("Dune"), Some("1"), Some("Dune"), 1.0),
+                (None, None, None, 0.0),
+                (Some("Akira"), Some("1.5"), Some("Akira"), 1.5),
+                (Some("Kept"), Some("2"), Some("Kept"), 2.0),
+            ]
+        );
+    }
+
+    #[test]
+    fn matches_decomposed_file_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let mount = dir.path();
+        std::fs::create_dir_all(mount.join(".kobo")).unwrap();
+        let db = mount.join(".kobo/KoboReader.sqlite");
+        // The Kobo stores "défilé" composed...
+        rusqlite::Connection::open(&db)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE content (ContentID TEXT, ContentType TEXT, Series TEXT, SeriesNumber TEXT);
+                 INSERT INTO content VALUES ('file:///mnt/onboard/calibrs/Un d\u{e9}fil\u{e9}.kepub.epub', '6', NULL, NULL);",
+            )
+            .unwrap();
+        // ...while macOS lists it decomposed.
+        let books = [device_book(
+            mount,
+            "calibrs/Un de\u{301}file\u{301}.kepub.epub",
+            Some("Le Cycle des Robots"),
+            Some(2.0),
+        )];
+        assert_eq!(write_series(mount, &books).unwrap(), 1);
+    }
+
+    #[test]
+    fn writes_series_without_the_newer_columns() {
+        let dir = tempfile::tempdir().unwrap();
+        let mount = dir.path();
+        std::fs::create_dir_all(mount.join(".kobo")).unwrap();
+        let db = mount.join(".kobo/KoboReader.sqlite");
+        rusqlite::Connection::open(&db)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE content (ContentID TEXT, ContentType TEXT, Series TEXT, SeriesNumber TEXT);
+                 INSERT INTO content VALUES ('file:///mnt/onboard/Dune.kepub.epub', '6', NULL, NULL);",
+            )
+            .unwrap();
+        let books = [device_book(
+            mount,
+            "Dune.kepub.epub",
+            Some("Dune"),
+            Some(3.0),
+        )];
+        assert_eq!(write_series(mount, &books).unwrap(), 1);
+        let got: (String, String) = rusqlite::Connection::open(&db)
+            .unwrap()
+            .query_row("SELECT Series, SeriesNumber FROM content", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(got, ("Dune".into(), "3".into()));
     }
 
     #[test]
@@ -357,6 +621,8 @@ mod tests {
             path: p.path.clone(),
             title: "Dune".into(),
             authors: vec!["Frank Herbert".into()],
+            series: None,
+            series_index: None,
             format: Format::Epub,
             size: 0,
             mtime: 0,

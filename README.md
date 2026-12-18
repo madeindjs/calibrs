@@ -43,6 +43,11 @@ opposite stance:
   Kaleido screens, packaged as a fixed-layout EPUB, then converted the same way
   (right-to-left for manga libraries).
 
+  A whole series can be sent at once (right-click it, or **Send to Kobo** on its
+  page): only the books not yet on the Kobo are sent. A book already on the Kobo
+  can be resent, for example after editing its metadata: the copy on the device
+  is overwritten in place, so the Kobo keeps its reading progress.
+
   [![Sending a comic to a Kobo Libra 2](website/public/media/cbz-to-kobo-poster.webp)](website/public/media/cbz-to-kobo.mp4)
 
   *Sending a comic to a Kobo Libra 2 (click to watch).*
@@ -50,7 +55,14 @@ opposite stance:
   With **Settings → Kobo → Sync reading progress**, connecting a Kobo imports
   what you read on it: books are marked as being read or read, and the built-in
   reader resumes at the chapter (EPUB) or page (comics) where you stopped on the
-  Kobo, when that is more recent. The Kobo itself is never modified.
+  Kobo, when that is more recent. The Kobo itself is not modified for this.
+
+  The Kobo firmware ignores the series stored in sideloaded books. With
+  **Settings → Kobo → Sync series** (off by default, as it updates the Kobo's
+  database), connecting a Kobo reads the series from the files on the device and
+  writes it into `.kobo/KoboReader.sqlite`, like calibre does. Books sent during a
+  connection get theirs on the next one, once the Kobo has imported them. This is
+  the only change calibrs makes to the Kobo's database.
 
 Out of scope: calibrs is about **library management first**. Books can be read in
 a simple built-in reader, or open in the system default application or a command

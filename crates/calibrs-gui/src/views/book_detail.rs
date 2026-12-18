@@ -146,6 +146,13 @@ fn details<'a>(app: &App, book: &'a Book) -> Element<'a, Message> {
                 .padding([8, 16])
                 .style(theme::secondary),
         );
+    } else if app.can_resend(book) {
+        actions = actions.push(
+            button(text("Resend to Kobo"))
+                .on_press(Message::ResendToKobo(book.id))
+                .padding([8, 16])
+                .style(theme::secondary),
+        );
     }
 
     let mut meta = column![

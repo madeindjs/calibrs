@@ -164,13 +164,17 @@ pub enum Message {
     ToggleProposeCbz(bool),
     ConvertBook(Id),
     SendToKobo(Id),
+    /// Send the book again, overwriting the copy already on the device.
+    ResendToKobo(Id),
+    /// Send the books of the series that the device does not have yet.
+    SendSeriesToKobo(Id),
     SendDialogScreen(ScreenChoice),
     SendDialogWidth(String),
     SendDialogHeight(String),
     SendDialogColor(bool),
     SendDialogConfirm,
     SendDialogCancel,
-    SentToKobo(Result<PathBuf, String>),
+    SentToKobo(SendProgress),
     ConvertSeries(Id),
     CbrsConverted(Vec<Result<bool, String>>),
 
@@ -358,10 +362,26 @@ impl std::fmt::Display for ScreenChoice {
     }
 }
 
-/// Dialog asking how to prepare a comic before sending it to a Kobo.
+/// A book sent to a device, as one step of a send.
+#[derive(Debug, Clone)]
+pub struct SendProgress {
+    pub title: String,
+    pub result: Result<PathBuf, String>,
+    /// Books handled so far, including this one, out of `total`.
+    pub done: usize,
+    pub total: usize,
+    /// Books that failed so far, including this one.
+    pub failed: usize,
+}
+
+/// Dialog asking how to prepare comics before sending them to a Kobo.
 #[derive(Debug, Clone)]
 pub struct SendDialog {
-    pub book: Book,
+    /// What is sent: a book title, or a series and its number of books.
+    pub title: String,
+    pub books: Vec<Book>,
+    /// Overwrite the copies already on the device.
+    pub resend: bool,
     pub device: Device,
     pub screen: ScreenChoice,
     pub width: String,
@@ -371,7 +391,13 @@ pub struct SendDialog {
 
 impl SendDialog {
     /// Start from the settings last used for this device, else from its model.
-    fn new(book: Book, device: Device, saved: Option<&ComicProfile>) -> Self {
+    fn new(
+        title: String,
+        books: Vec<Book>,
+        resend: bool,
+        device: Device,
+        saved: Option<&ComicProfile>,
+    ) -> Self {
         let model = device.model.unwrap_or_else(device::default_model);
         let profile = saved.cloned().unwrap_or_else(|| model.profile());
         let screen = profile
@@ -381,7 +407,9 @@ impl SendDialog {
             .filter(|m| (m.width, m.height) == (profile.width, profile.height))
             .map_or(ScreenChoice::Custom, ScreenChoice::Model);
         SendDialog {
-            book,
+            title,
+            books,
+            resend,
             device,
             screen,
             width: profile.width.to_string(),
@@ -875,7 +903,7 @@ impl App {
                     for s in db.series_list(scope, None, self.config.sort)? {
                         let covers = db.series_covers(s.id, 3)?;
                         let first = db.series_first_book(s.id)?;
-                        let mut card = series_card(s, propose);
+                        let mut card = series_card(s, propose, device_label.as_deref());
                         card.pages = first;
                         card.cover = covers.first().cloned().or(card.cover);
                         card.pile = Some(covers.into_iter().skip(1).collect());
@@ -1112,11 +1140,38 @@ impl App {
 
     /// Whether the book is an EPUB or a comic that a connected device does not have yet.
     pub fn can_send(&self, book: &Book) -> bool {
-        !self.devices.is_empty()
-            && is_sendable(book.format)
-            && !self
-                .device_keys
-                .contains(&device::match_key(&book.title, &book.authors))
+        !self.devices.is_empty() && is_sendable(book.format) && !self.on_device(book)
+    }
+
+    /// Whether the book is an EPUB or a comic already on a connected device.
+    pub fn can_resend(&self, book: &Book) -> bool {
+        !self.devices.is_empty() && is_sendable(book.format) && self.on_device(book)
+    }
+
+    fn on_device(&self, book: &Book) -> bool {
+        self.device_keys
+            .contains(&device::match_key(&book.title, &book.authors))
+    }
+
+    /// Send `books` to the first connected device: EPUBs go straight away,
+    /// comics first ask how to prepare their pages. `resend` overwrites the
+    /// copies already on the device.
+    fn request_send(&mut self, title: String, books: Vec<Book>, resend: bool) -> Task<Message> {
+        let Some(device) = self.devices.first().cloned() else {
+            return Task::none();
+        };
+        if books.is_empty() {
+            return Task::none();
+        }
+        if books.iter().all(|b| b.format == Format::Epub) {
+            return self.send(books, resend, device, None);
+        }
+        let saved = self
+            .config
+            .kobo_comics
+            .get(&SendDialog::device_key(&device));
+        self.send_dialog = Some(SendDialog::new(title, books, resend, device, saved));
+        Task::none()
     }
 
     fn refresh_device_keys(&mut self) {
@@ -1128,34 +1183,69 @@ impl App {
             .collect();
     }
 
-    /// Send a book to a device in the background; comics are prepared with `profile`.
-    fn send(&mut self, book: Book, device: Device, profile: Option<ComicProfile>) -> Task<Message> {
-        let right_to_left = self
-            .libraries
-            .iter()
-            .any(|l| l.id == book.library_id && l.kind == LibraryKind::Manga);
-        self.status = Some(format!(
-            "Sending “{}” to the {}…",
-            book.title,
-            device.kind.label()
-        ));
-        Task::perform(
-            async move {
-                tokio::task::spawn_blocking(move || {
-                    match (book.format, profile) {
-                        (Format::Epub, _) => device::send_epub(&book.path, &device),
+    /// Send books to a device one after the other in the background; comics are
+    /// prepared with `profile`. Each book reports a [`SendProgress`].
+    fn send(
+        &mut self,
+        books: Vec<Book>,
+        resend: bool,
+        device: Device,
+        profile: Option<ComicProfile>,
+    ) -> Task<Message> {
+        let on_device = self.device_books.get(&device.mount);
+        let jobs: Vec<(Book, bool, Option<PathBuf>)> = books
+            .into_iter()
+            .map(|book| {
+                let right_to_left = self
+                    .libraries
+                    .iter()
+                    .any(|l| l.id == book.library_id && l.kind == LibraryKind::Manga);
+                let replace = on_device
+                    .filter(|_| resend)
+                    .and_then(|on| device::existing_kepub(on, &book.title, &book.authors))
+                    .map(Path::to_owned);
+                (book, right_to_left, replace)
+            })
+            .collect();
+        let total = jobs.len();
+        self.status = Some(match &jobs[..] {
+            [(book, ..)] => format!("Sending “{}” to the {}…", book.title, device.kind.label()),
+            _ => format!("Sending {total} books to the {}…", device.kind.label()),
+        });
+        let stream = iced::stream::channel(10, async move |mut output| {
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            std::thread::spawn(move || {
+                let mut failed = 0;
+                for (done, (book, right_to_left, replace)) in jobs.into_iter().enumerate() {
+                    let replace = replace.as_deref();
+                    let result = match (book.format, &profile) {
+                        (Format::Epub, _) => device::send_epub(&book.path, &device, replace),
                         (_, Some(profile)) => {
-                            device::send_comic(&book, &device, &profile, right_to_left)
+                            device::send_comic(&book, &device, profile, right_to_left, replace)
                         }
                         (_, None) => Err(calibrs_core::Error::Unsupported(book.path.clone())),
                     }
-                    .map_err(|e| e.to_string())
-                })
-                .await
-                .unwrap_or_else(|e| Err(e.to_string()))
-            },
-            Message::SentToKobo,
-        )
+                    .map_err(|e| e.to_string());
+                    failed += usize::from(result.is_err());
+                    let progress = SendProgress {
+                        title: book.title,
+                        result,
+                        done: done + 1,
+                        total,
+                        failed,
+                    };
+                    if tx.send(progress).is_err() {
+                        break;
+                    }
+                }
+            });
+            while let Some(progress) = rx.recv().await {
+                if output.send(progress).await.is_err() {
+                    break;
+                }
+            }
+        });
+        Task::run(stream, Message::SentToKobo)
     }
 
     fn save_config(&mut self) {
@@ -1609,21 +1699,44 @@ impl App {
                 return self.start_upgrade(ids);
             }
             Message::ConvertBook(id) => return self.start_convert(vec![id]),
-            Message::SendToKobo(id) => {
-                let (Ok(db), Some(device)) = (&self.db, self.devices.first().cloned()) else {
+            Message::SendToKobo(id) | Message::ResendToKobo(id) => {
+                let Ok(db) = &self.db else {
                     return Task::none();
                 };
                 let Some(book) = self.report(db.book(id)) else {
                     return Task::none();
                 };
-                if book.format == Format::Epub {
-                    return self.send(book, device, None);
+                let resend = matches!(message, Message::ResendToKobo(_));
+                return self.request_send(book.title.clone(), vec![book], resend);
+            }
+            Message::SendSeriesToKobo(id) => {
+                let Ok(db) = &self.db else {
+                    return Task::none();
+                };
+                let r = db.series(id).and_then(|series| {
+                    let books = db.books(&BookQuery {
+                        series_id: Some(id),
+                        ..Default::default()
+                    })?;
+                    Ok((series, books))
+                });
+                let Some((series, books)) = self.report(r) else {
+                    return Task::none();
+                };
+                let books: Vec<Book> = books.into_iter().filter(|b| self.can_send(b)).collect();
+                if books.is_empty() {
+                    let label = self.devices.first().map_or("device", |d| d.kind.label());
+                    self.status = Some(format!(
+                        "Every book of “{}” is already on the {label}",
+                        series.name
+                    ));
+                    return Task::none();
                 }
-                let saved = self
-                    .config
-                    .kobo_comics
-                    .get(&SendDialog::device_key(&device));
-                self.send_dialog = Some(SendDialog::new(book, device, saved));
+                let title = match books.len() {
+                    1 => format!("1 book of “{}”", series.name),
+                    n => format!("{n} books of “{}”", series.name),
+                };
+                return self.request_send(title, books, false);
             }
             Message::SendDialogScreen(screen) => {
                 if let Some(d) = &mut self.send_dialog {
@@ -1659,20 +1772,36 @@ impl App {
                     .kobo_comics
                     .insert(SendDialog::device_key(&dialog.device), profile.clone());
                 self.save_config();
-                return self.send(dialog.book, dialog.device, Some(profile));
+                return self.send(dialog.books, dialog.resend, dialog.device, Some(profile));
             }
-            Message::SentToKobo(result) => match result {
-                Ok(path) => {
-                    self.status = Some(format!("Sent to {}", path.display()));
-                    // Re-read the device so the book gets its "on Kobo" tag.
-                    if let Some(d) = self.devices.first()
-                        && self.loading_devices.insert(d.mount.clone())
-                    {
-                        return self.load_device(d.mount.clone());
-                    }
+            Message::SentToKobo(p) => {
+                if let Err(e) = &p.result {
+                    tracing::error!("sending “{}”: {e}", p.title);
                 }
-                Err(e) => self.status = Some(format!("Error: {e}")),
-            },
+                self.status = Some(match (&p.result, p.total) {
+                    (Ok(path), 1) => format!("Sent to {}", path.display()),
+                    (Err(e), 1) => format!("Error: {e}"),
+                    _ if p.done < p.total => {
+                        format!("Sending to the Kobo… {}/{}", p.done, p.total)
+                    }
+                    _ => {
+                        let sent = p.total - p.failed;
+                        let s = if sent == 1 { "" } else { "s" };
+                        let mut msg = format!("Sent {sent} book{s} to the Kobo");
+                        if p.failed > 0 {
+                            msg.push_str(&format!(", {} failed (see logs)", p.failed));
+                        }
+                        msg
+                    }
+                });
+                // Re-read the device so the books get their "on Kobo" tag.
+                if p.done == p.total
+                    && let Some(d) = self.devices.first()
+                    && self.loading_devices.insert(d.mount.clone())
+                {
+                    return self.load_device(d.mount.clone());
+                }
+            }
             Message::ConvertSeries(id) => {
                 let Ok(db) = &self.db else {
                     return Task::none();
@@ -2348,7 +2477,11 @@ fn watch_stream(roots: &Vec<(Id, PathBuf)>) -> impl iced::futures::Stream<Item =
     })
 }
 
-pub fn series_card(s: Series, (propose_epub3, propose_cbz): (bool, bool)) -> Card {
+pub fn series_card(
+    s: Series,
+    (propose_epub3, propose_cbz): (bool, bool),
+    device_label: Option<&str>,
+) -> Card {
     let count = if s.book_count == 1 {
         "1 book".to_owned()
     } else {
@@ -2377,6 +2510,12 @@ pub fn series_card(s: Series, (propose_epub3, propose_cbz): (bool, bool)) -> Car
     }
     if propose_cbz && s.convertible_count > 0 {
         menu.push(("Convert to CBZ".to_owned(), Message::ConvertSeries(s.id)));
+    }
+    if let Some(label) = device_label {
+        menu.push((
+            format!("Send series to {label}"),
+            Message::SendSeriesToKobo(s.id),
+        ));
     }
     Card {
         on_device: None,
@@ -2573,7 +2712,7 @@ fn tagged_book_card(
     device_label: Option<&str>,
 ) -> Card {
     let on_device = device_keys.contains(&device::match_key(&b.title, &b.authors));
-    let sendable = device_label.is_some() && !on_device && is_sendable(b.format);
+    let sendable = is_sendable(b.format);
     let id = b.id;
     let mut card = book_card(b, propose);
     if on_device {
@@ -2581,8 +2720,12 @@ fn tagged_book_card(
     }
     if let (true, Some(label)) = (sendable, device_label) {
         let at = card.menu.len().saturating_sub(1);
-        card.menu
-            .insert(at, (format!("Send to {label}"), Message::SendToKobo(id)));
+        let item = if on_device {
+            (format!("Resend to {label}"), Message::ResendToKobo(id))
+        } else {
+            (format!("Send to {label}"), Message::SendToKobo(id))
+        };
+        card.menu.insert(at, item);
     }
     card
 }
@@ -2704,14 +2847,26 @@ mod tests {
     #[test]
     fn send_dialog_starts_from_the_connected_model_then_the_saved_settings() {
         let colour = KoboModel::by_name("Kobo Libra Colour");
-        let d = SendDialog::new(book(ReadStatus::Unread), kobo(colour), None);
+        let d = SendDialog::new(
+            String::new(),
+            vec![book(ReadStatus::Unread)],
+            false,
+            kobo(colour),
+            None,
+        );
         assert_eq!(d.screen, ScreenChoice::Model(colour.unwrap()));
         assert_eq!(
             (d.width.as_str(), d.height.as_str(), d.color),
             ("1264", "1680", true)
         );
 
-        let d = SendDialog::new(book(ReadStatus::Unread), kobo(None), None);
+        let d = SendDialog::new(
+            String::new(),
+            vec![book(ReadStatus::Unread)],
+            false,
+            kobo(None),
+            None,
+        );
         assert_eq!(d.screen, ScreenChoice::Model(device::default_model()));
 
         let saved = ComicProfile {
@@ -2720,7 +2875,13 @@ mod tests {
             height: 1200,
             color: false,
         };
-        let d = SendDialog::new(book(ReadStatus::Unread), kobo(colour), Some(&saved));
+        let d = SendDialog::new(
+            String::new(),
+            vec![book(ReadStatus::Unread)],
+            false,
+            kobo(colour),
+            Some(&saved),
+        );
         assert_eq!(d.screen, ScreenChoice::Custom);
         assert_eq!(d.profile(), Some(saved));
         assert_eq!(SendDialog::device_key(&kobo(None)), "N1");
@@ -2728,7 +2889,13 @@ mod tests {
 
     #[test]
     fn send_dialog_switches_to_custom_and_validates_the_size() {
-        let mut d = SendDialog::new(book(ReadStatus::Unread), kobo(None), None);
+        let mut d = SendDialog::new(
+            String::new(),
+            vec![book(ReadStatus::Unread)],
+            false,
+            kobo(None),
+            None,
+        );
         let clara = KoboModel::by_name("Kobo Clara Colour").unwrap();
         d.select(ScreenChoice::Model(clara));
         assert_eq!((d.width.as_str(), d.color), ("1072", true));
@@ -2871,12 +3038,41 @@ mod tests {
             Some("Kobo")
         )));
         let on = HashSet::from([device::match_key(&epub.title, &epub.authors)]);
-        assert!(!has_send(&tagged_book_card(
-            epub,
+        let card = tagged_book_card(epub, (false, false), &on, Some("Kobo"));
+        assert!(!has_send(&card));
+        assert!(
+            card.menu
+                .iter()
+                .any(|(_, m)| matches!(m, Message::ResendToKobo(7))),
+            "a book already on the device can be sent again"
+        );
+    }
+
+    #[test]
+    fn series_can_be_sent_when_a_device_is_connected() {
+        let series = Series {
+            id: 3,
+            library_id: 1,
+            name: "Dune".into(),
+            description: None,
+            cover_path: None,
+            book_count: 2,
+            read_count: 0,
+            upgradable_count: 0,
+            convertible_count: 0,
+            locked: false,
+        };
+        let has_send = |c: &Card| {
+            c.menu
+                .iter()
+                .any(|(_, m)| matches!(m, Message::SendSeriesToKobo(3)))
+        };
+        assert!(has_send(&series_card(
+            series.clone(),
             (false, false),
-            &on,
             Some("Kobo")
         )));
+        assert!(!has_send(&series_card(series, (false, false), None)));
     }
 
     #[test]

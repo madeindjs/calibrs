@@ -312,14 +312,38 @@ pub fn detect() -> Vec<Device> {
 /// Name of the folder on the device that receives the books sent by calibrs.
 const SEND_DIR: &str = "calibrs";
 
+/// The KEPUB already on a device for the book `title` by `authors`, among the
+/// books listed on it: a resend overwrites it in place, so the Kobo keeps the
+/// same entry and the reading progress made on it.
+pub fn existing_kepub<'a>(
+    on_device: &'a [DeviceBook],
+    title: &str,
+    authors: &[String],
+) -> Option<&'a Path> {
+    let key = match_key(title, authors);
+    on_device
+        .iter()
+        .filter(|b| match_key(&b.title, &b.authors) == key)
+        .map(|b| b.path.as_path())
+        .find(|p| is_kepub(p))
+}
+
+fn is_kepub(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.to_lowercase().ends_with(".kepub.epub"))
+}
+
 /// Send an EPUB to a device, converting it to KEPUB on the fly. The library
-/// file is left untouched. Returns the path written on the device.
-pub fn send_epub(book: &Path, device: &Device) -> Result<PathBuf> {
+/// file is left untouched. `replace` is a KEPUB already on the device to
+/// overwrite (see [`existing_kepub`]); otherwise the book goes to the `calibrs`
+/// folder. Returns the path written on the device.
+pub fn send_epub(book: &Path, device: &Device, replace: Option<&Path>) -> Result<PathBuf> {
     if Format::from_path(book) != Some(Format::Epub) {
         return Err(Error::Unsupported(book.to_owned()));
     }
     let epub = std::fs::read(book)?;
-    write_kepub(book, &epub, device)
+    write_kepub(book, &epub, device, replace)
 }
 
 /// Send a CBZ (or CBR) comic to a device. The pages are fitted into the
@@ -327,12 +351,14 @@ pub fn send_epub(book: &Path, device: &Device) -> Result<PathBuf> {
 /// library's metadata (so the book is recognised on the device), then converted
 /// to KEPUB. Grayscale pages are tuned for e-ink by `comically`; colour pages
 /// keep their colours. The library file is left untouched. `right_to_left` is
-/// for manga. Returns the path written on the device.
+/// for manga. `replace` is as for [`send_epub`]. Returns the path written on the
+/// device.
 pub fn send_comic(
     entry: &Book,
     device: &Device,
     profile: &ComicProfile,
     right_to_left: bool,
+    replace: Option<&Path>,
 ) -> Result<PathBuf> {
     let book = entry.path.as_path();
     if !matches!(Format::from_path(book), Some(Format::Cbz | Format::Cbr)) {
@@ -358,7 +384,7 @@ pub fn send_comic(
     let mut edit = BookEdit::from(entry);
     edit.language.get_or_insert_with(|| "en-US".to_owned());
     let epub = metadata::epub_write::patch_epub_bytes(&epub, &edit)?;
-    write_kepub(book, &epub, device)
+    write_kepub(book, &epub, device, replace)
 }
 
 /// Smallest and largest screen side accepted, in pixels.
@@ -406,34 +432,38 @@ fn grayscale_epub(book: &Path, profile: &ComicProfile, right_to_left: bool) -> R
     Ok(epub)
 }
 
-/// Convert an EPUB to KEPUB and write it atomically into the device's
-/// `calibrs` folder, named after `book`.
-fn write_kepub(book: &Path, epub: &[u8], device: &Device) -> Result<PathBuf> {
+/// Convert an EPUB to KEPUB and write it atomically over `replace`, or else
+/// into the device's `calibrs` folder, named after `book`.
+fn write_kepub(
+    book: &Path,
+    epub: &[u8],
+    device: &Device,
+    replace: Option<&Path>,
+) -> Result<PathBuf> {
     let invalid = |reason: String| Error::Invalid {
         path: book.to_owned(),
         reason,
     };
+    if let Some(r) = replace
+        && (!r.starts_with(&device.mount) || !is_kepub(r))
+    {
+        return Err(invalid(format!(
+            "{} is not a KEPUB on the device",
+            r.display()
+        )));
+    }
     let converted = kepubverto::convert(epub).map_err(|e| invalid(e.to_string()))?;
-
-    let stem = book
-        .file_stem()
-        .map(|s| s.to_string_lossy())
-        .unwrap_or_default();
-    let stem: String = stem
-        .chars()
-        .map(|c| {
-            if c.is_control() || "/\\:*?\"<>|".contains(c) {
-                '_'
-            } else {
-                c
-            }
-        })
-        .collect();
-    let stem = stem.trim().trim_end_matches(".kepub");
-    let dir = device.mount.join(SEND_DIR);
+    let (dir, target) = match replace {
+        Some(r) => (r.parent().unwrap_or(&device.mount).to_owned(), r.to_owned()),
+        None => {
+            let dir = device.mount.join(SEND_DIR);
+            let target = dir.join(format!("{}.kepub.epub", kepub_stem(book)));
+            (dir, target)
+        }
+    };
     std::fs::create_dir_all(&dir)?;
-    let target = dir.join(format!("{stem}.kepub.epub"));
-    let tmp = dir.join(format!(".{stem}.calibrs-tmp"));
+    let name = target.file_name().unwrap_or_default().to_string_lossy();
+    let tmp = dir.join(format!(".{name}.calibrs-tmp"));
 
     let write = || -> Result<()> {
         let mut file = std::fs::File::create(&tmp)?;
@@ -450,6 +480,25 @@ fn write_kepub(book: &Path, epub: &[u8], device: &Device) -> Result<PathBuf> {
         let _ = std::fs::remove_file(&tmp);
     })?;
     Ok(target)
+}
+
+/// File name of the KEPUB sent for `book`, without the extension.
+fn kepub_stem(book: &Path) -> String {
+    let stem = book
+        .file_stem()
+        .map(|s| s.to_string_lossy())
+        .unwrap_or_default();
+    let stem: String = stem
+        .chars()
+        .map(|c| {
+            if c.is_control() || "/\\:*?\"<>|".contains(c) {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    stem.trim().trim_end_matches(".kepub").to_owned()
 }
 
 #[cfg(test)]
@@ -492,7 +541,7 @@ mod tests {
         sample_epub(&book);
         let before = std::fs::read(&book).unwrap();
 
-        let sent = send_epub(&book, &device).unwrap();
+        let sent = send_epub(&book, &device, None).unwrap();
         assert_eq!(sent, device.mount.join("calibrs/My_ Book.kepub.epub"));
         let out = std::fs::read(&sent).unwrap();
         let mut zip = zip::ZipArchive::new(std::io::Cursor::new(out)).unwrap();
@@ -505,6 +554,59 @@ mod tests {
             .flatten()
             .collect();
         assert_eq!(leftovers.len(), 1);
+    }
+
+    #[test]
+    fn resend_overwrites_the_kepub_already_on_the_device() {
+        let dir = tempfile::tempdir().unwrap();
+        let device = fake_kobo(dir.path());
+        let book = dir.path().join("Renamed.epub");
+        sample_epub(&book);
+        let old = device.mount.join("Herbert, Frank/Dune.kepub.epub");
+        std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+        std::fs::write(&old, b"old").unwrap();
+
+        let sent = send_epub(&book, &device, Some(&old)).unwrap();
+        assert_eq!(sent, old);
+        assert!(zip::ZipArchive::new(std::fs::File::open(&old).unwrap()).is_ok());
+        assert!(!device.mount.join("calibrs").exists());
+        let files: Vec<_> = std::fs::read_dir(old.parent().unwrap())
+            .unwrap()
+            .flatten()
+            .collect();
+        assert_eq!(files.len(), 1, "no temporary file left");
+
+        // Only a KEPUB on the device itself is overwritten.
+        let outside = dir.path().join("x.kepub.epub");
+        assert!(send_epub(&book, &device, Some(&outside)).is_err());
+        let plain = device.mount.join("Dune.epub");
+        assert!(send_epub(&book, &device, Some(&plain)).is_err());
+    }
+
+    #[test]
+    fn finds_the_kepub_of_a_book_on_the_device() {
+        let on_device = |path: &str| DeviceBook {
+            path: PathBuf::from(path),
+            title: "Dune".into(),
+            authors: vec!["Frank Herbert".into()],
+            series: None,
+            series_index: None,
+            format: Format::Epub,
+            size: 0,
+            mtime: 0,
+            cover: None,
+        };
+        let books = [
+            on_device("/k/Dune.epub"),
+            on_device("/k/calibrs/Dune.KEPUB.epub"),
+        ];
+        let authors = vec!["frank herbert".to_owned()];
+        assert_eq!(
+            existing_kepub(&books, "DUNE", &authors),
+            Some(Path::new("/k/calibrs/Dune.KEPUB.epub"))
+        );
+        assert_eq!(existing_kepub(&books[..1], "Dune", &authors), None);
+        assert_eq!(existing_kepub(&books, "Other", &authors), None);
     }
 
     fn device_match(m: &crate::model::BookMeta) -> String {
@@ -549,7 +651,7 @@ mod tests {
             progress: None,
         };
 
-        let sent = send_comic(&entry, &device, &default_model().profile(), true).unwrap();
+        let sent = send_comic(&entry, &device, &default_model().profile(), true, None).unwrap();
         assert_eq!(
             sent,
             device.mount.join("calibrs/My Comic. Vol 1.kepub.epub")
@@ -580,7 +682,8 @@ mod tests {
                 },
                 &device,
                 &default_model().profile(),
-                false
+                false,
+                None
             ),
             Err(Error::Unsupported(_))
         ));
@@ -593,13 +696,13 @@ mod tests {
         let cbz = dir.path().join("a.cbz");
         std::fs::write(&cbz, b"x").unwrap();
         assert!(matches!(
-            send_epub(&cbz, &device),
+            send_epub(&cbz, &device, None),
             Err(Error::Unsupported(_))
         ));
 
         let bad = dir.path().join("bad.epub");
         std::fs::write(&bad, b"not a zip").unwrap();
-        assert!(send_epub(&bad, &device).is_err());
+        assert!(send_epub(&bad, &device, None).is_err());
         assert!(
             !device.mount.join("calibrs").exists()
                 || std::fs::read_dir(device.mount.join("calibrs"))
@@ -679,7 +782,7 @@ mod tests {
         let profile = KoboModel::by_name("Kobo Clara Colour").unwrap().profile();
         assert!(profile.color);
 
-        let sent = send_comic(&comic_entry(&book), &device, &profile, false).unwrap();
+        let sent = send_comic(&comic_entry(&book), &device, &profile, false, None).unwrap();
         let pages = sent_pages(&sent);
         assert_eq!(pages.len(), 2);
         // Natural order: "2.png" before "10.png".
@@ -708,7 +811,7 @@ mod tests {
             height: 500,
             color: false,
         };
-        let sent = send_comic(&comic_entry(&book), &device, &profile, false).unwrap();
+        let sent = send_comic(&comic_entry(&book), &device, &profile, false, None).unwrap();
         for page in sent_pages(&sent) {
             assert_eq!(page.color(), image::ColorType::L8);
             assert!(page.width() <= 400 && page.height() <= 500);
@@ -720,7 +823,7 @@ mod tests {
             ..profile
         };
         assert!(matches!(
-            send_comic(&comic_entry(&book), &device, &tiny, false),
+            send_comic(&comic_entry(&book), &device, &tiny, false, None),
             Err(Error::Invalid { .. })
         ));
     }

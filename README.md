@@ -43,6 +43,11 @@ opposite stance:
   Kaleido screens, packaged as a fixed-layout EPUB, then converted the same way
   (right-to-left for manga libraries).
 
+  A whole series can be sent at once (right-click it, or **Send to Kobo** on its
+  page): only the books not yet on the Kobo are sent. A book already on the Kobo
+  can be resent, for example after editing its metadata: the copy on the device
+  is overwritten in place, so the Kobo keeps its reading progress.
+
   [![Sending a comic to a Kobo Libra 2](website/public/media/cbz-to-kobo-poster.webp)](website/public/media/cbz-to-kobo.mp4)
 
   *Sending a comic to a Kobo Libra 2 (click to watch).*

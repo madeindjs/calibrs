@@ -68,7 +68,14 @@ fn panel(dialog: &SendDialog) -> Element<'_, Message> {
 
     let content = column![
         column![
-            text(format!("Send “{}”", dialog.book.title)).size(20),
+            text(if dialog.resend {
+                format!("Resend “{}”", dialog.title)
+            } else if dialog.books.len() == 1 {
+                format!("Send “{}”", dialog.title)
+            } else {
+                format!("Send {}", dialog.title)
+            })
+            .size(20),
             text(detected).size(12).color(theme::MUTED),
         ]
         .spacing(4),

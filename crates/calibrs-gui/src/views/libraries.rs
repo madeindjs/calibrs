@@ -159,6 +159,9 @@ pub fn settings_view(app: &App, id: Id) -> Element<'_, Message> {
         ]
         .spacing(2)
         .width(Length::Fill),
+        button(text("Import files…").size(13))
+            .on_press_maybe(scanning.is_none().then_some(Message::PickImport(id)))
+            .style(theme::secondary),
         button(text("Rescan").size(13))
             .on_press_maybe(scanning.is_none().then_some(Message::Rescan(id)))
             .style(theme::secondary),

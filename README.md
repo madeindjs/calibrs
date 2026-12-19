@@ -80,6 +80,8 @@ you configure per format. There is no built-in editor.
   Edit cells directly, then *Save*: changes are written into the files
   (atomic rewrite, everything else in the archive is left untouched).
 - **File organization** per library with a path format.
+- **Import files**: right-click a library (or *Import files…* in its settings) to
+  copy books into its folder; they are scanned and organized with its path format.
 - **Automatic rescans** when files change (can be turned off).
 - **Built-in reader**: EPUBs are shown by
   [foliate-js](https://github.com/johnfactotum/foliate-js) in the system webview

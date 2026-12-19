@@ -203,12 +203,22 @@ fn same_file(a: &Path, b: &Path) -> bool {
     matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
 }
 
+/// Copy the contents of `from` to a new file `to`. Unlike `std::fs::copy`,
+/// permissions are not copied: network mounts such as GVFS refuse to set them
+/// on an open file (EOPNOTSUPP).
+pub(crate) fn copy_file(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut src = std::fs::File::open(from)?;
+    let mut dst = std::fs::File::create(to)?;
+    std::io::copy(&mut src, &mut dst)?;
+    dst.sync_all()
+}
+
 fn move_file(from: &Path, to: &Path) -> Result<()> {
     if std::fs::rename(from, to).is_ok() {
         return Ok(());
     }
     // Across devices: copy, then delete the source.
-    std::fs::copy(from, to)?;
+    copy_file(from, to)?;
     std::fs::remove_file(from)?;
     Ok(())
 }

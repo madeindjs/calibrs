@@ -9,7 +9,7 @@ use calibrs_core::device::{self, ComicProfile, Device, DeviceBook, KoboModel};
 use calibrs_core::model::*;
 use calibrs_core::pages::{PagePreview, PageSource};
 use calibrs_core::scan::{self, ScanEvent, ScanSummary};
-use calibrs_core::{Db, edit, kobo, launcher};
+use calibrs_core::{Db, edit, import, kobo, launcher};
 use iced::futures::SinkExt;
 use iced::widget::operation::{self, AbsoluteOffset};
 use iced::widget::scrollable::Viewport;
@@ -208,6 +208,9 @@ pub enum Message {
     RemoveLibrary(Id),
     ConfirmRemove(Option<Id>),
     Rescan(Id),
+    /// Choose files to copy into a library.
+    PickImport(Id),
+    ImportPicked(Id, Vec<PathBuf>),
     LibraryFormatChanged(Id, String),
     /// A preset format chosen for a library (`None`: files are not moved).
     OrganizePreset(Id, Option<&'static str>),
@@ -975,6 +978,7 @@ impl App {
                     pile.on_press = Message::RevealLibrary(lib.id);
                     pile.menu = vec![
                         ("Show in folder".to_owned(), Message::RevealLibrary(lib.id)),
+                        ("Import files…".to_owned(), Message::PickImport(lib.id)),
                         ("Rescan".to_owned(), Message::Rescan(lib.id)),
                     ];
                     self.cards = vec![pile];
@@ -1254,6 +1258,23 @@ impl App {
     }
 
     fn start_scan(&mut self, library_id: Id) -> Task<Message> {
+        self.run_scan(library_id, Vec::new())
+    }
+
+    /// Copy `files` into a library, then scan and organize it.
+    fn start_import(&mut self, library_id: Id, files: Vec<PathBuf>) -> Task<Message> {
+        if files.is_empty() {
+            return Task::none();
+        }
+        if self.scanning.contains_key(&library_id) {
+            self.status = Some("Wait for the scan of this library to end".into());
+            return Task::none();
+        }
+        self.run_scan(library_id, files)
+    }
+
+    /// Scan a library in the background, after importing `files` into it if any.
+    fn run_scan(&mut self, library_id: Id, files: Vec<PathBuf>) -> Task<Message> {
         if self.scanning.contains_key(&library_id) {
             self.pending_rescan.insert(library_id);
             return Task::none();
@@ -1268,7 +1289,12 @@ impl App {
             let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
             std::thread::spawn(move || {
                 let result = Db::open(&db_path).and_then(|db| {
-                    scan::scan_library(&db, &library, &covers, |e| drop(tx.send(Ok(e))))
+                    let on_event = |e| drop(tx.send(Ok(e)));
+                    if files.is_empty() {
+                        scan::scan_library(&db, &library, &covers, on_event)
+                    } else {
+                        import::import_files(&db, &library, &covers, &files, on_event)
+                    }
                 });
                 if let Err(e) = result {
                     let _ = tx.send(Err(e.to_string()));
@@ -2097,6 +2123,27 @@ impl App {
             }
             Message::ConfirmRemove(id) => self.confirm_remove = id,
             Message::Rescan(id) => return self.start_scan(id),
+            Message::PickImport(id) => {
+                let title = match self.library_name(id) {
+                    Some(name) => format!("Import into {name}"),
+                    None => "Import files".to_owned(),
+                };
+                return Task::perform(
+                    async move {
+                        rfd::AsyncFileDialog::new()
+                            .set_title(title)
+                            .add_filter("Books", &["epub", "cbz", "cbr", "pdf", "zip", "rar"])
+                            .pick_files()
+                            .await
+                            .unwrap_or_default()
+                            .into_iter()
+                            .map(|h| h.path().to_path_buf())
+                            .collect()
+                    },
+                    move |files| Message::ImportPicked(id, files),
+                );
+            }
+            Message::ImportPicked(id, files) => return self.start_import(id, files),
             Message::LibraryFormatChanged(id, format) => {
                 if let Ok(db) = &self.db {
                     let r = db.set_library_format(id, Some(&format));
@@ -2563,6 +2610,7 @@ fn library_pile(lib: &Library, status: String, covers: Vec<PathBuf>) -> Card {
         icon: None,
         menu: vec![
             ("Settings".to_owned(), settings),
+            ("Import files…".to_owned(), Message::PickImport(lib.id)),
             ("Rescan".to_owned(), Message::Rescan(lib.id)),
         ],
     }
@@ -3109,6 +3157,24 @@ mod tests {
                 .menu
                 .iter()
                 .any(|(_, m)| matches!(m, Message::Navigate(Route::SeriesDetail(_))))
+        );
+    }
+
+    #[test]
+    fn library_context_menu_imports_files() {
+        let lib = Library {
+            id: 4,
+            name: "Books".into(),
+            root_path: PathBuf::from("/lib"),
+            kind: LibraryKind::Books,
+            last_scan_at: None,
+            organize_format: None,
+        };
+        let card = library_pile(&lib, String::new(), Vec::new());
+        assert!(
+            card.menu
+                .iter()
+                .any(|(_, m)| matches!(m, Message::PickImport(4)))
         );
     }
 

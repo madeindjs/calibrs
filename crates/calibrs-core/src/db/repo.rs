@@ -77,10 +77,15 @@ fn book_from_row(r: &Row) -> rusqlite::Result<Book> {
         meta_locked: r.get(20)?,
         epub_version: r.get(22)?,
         progress: r.get(23)?,
-        authors: authors
-            .map(|a| a.split('\u{1f}').map(str::to_owned).collect())
-            .unwrap_or_default(),
+        authors: split_authors(authors),
     })
+}
+
+/// Split a `group_concat(name, char(31))` of author names.
+fn split_authors(names: Option<String>) -> Vec<String> {
+    names
+        .map(|a| a.split('\u{1f}').map(str::to_owned).collect())
+        .unwrap_or_default()
 }
 
 fn series_from_row(r: &Row) -> rusqlite::Result<Series> {
@@ -95,6 +100,7 @@ fn series_from_row(r: &Row) -> rusqlite::Result<Series> {
         read_count: r.get(7)?,
         upgradable_count: r.get(8)?,
         convertible_count: r.get(9)?,
+        authors: split_authors(r.get(10)?),
     })
 }
 
@@ -445,7 +451,13 @@ impl Db {
                 (SELECT count(*) FROM books b WHERE b.series_id = s.id AND b.read_status = 'read'),
                 (SELECT count(*) FROM books b WHERE b.series_id = s.id AND b.format = 'epub'
                    AND b.epub_version NOT LIKE '3%'),
-                (SELECT count(*) FROM books b WHERE b.series_id = s.id AND b.format = 'cbr')
+                (SELECT count(*) FROM books b WHERE b.series_id = s.id AND b.format = 'cbr'),
+                (SELECT group_concat(name, char(31)) FROM (
+                   SELECT a.name FROM books b
+                   JOIN book_authors ba ON ba.book_id = b.id
+                   JOIN authors a ON a.id = ba.author_id
+                   WHERE b.series_id = s.id GROUP BY a.id
+                   ORDER BY count(*) DESC, min(ba.position), a.sort_name COLLATE natsort))
              FROM series s"
         )
     }
@@ -1112,6 +1124,22 @@ mod tests {
         assert_eq!((s.read_count, s.book_count), (1, 2));
         db.set_series_read_status(s.id, ReadStatus::Read).unwrap();
         assert_eq!(db.series(s.id).unwrap().read_count, 2);
+    }
+
+    #[test]
+    fn series_authors_most_frequent_first() {
+        let (db, lib) = db_with_lib(LibraryKind::Manga);
+        for (i, authors) in [&["Yamamoto"][..], &["Kakizaki", "Yamamoto"], &[]]
+            .iter()
+            .enumerate()
+        {
+            let mut b = new_book(lib, &format!("/lib/{i}.cbz"), "V", Some("Ichi"), None);
+            b.meta.authors = authors.iter().map(|a| a.to_string()).collect();
+            db.upsert_book(&b).unwrap();
+        }
+        let s = &db.series_list(Scope::All, None, SortBy::Title).unwrap()[0];
+        assert_eq!(s.authors, ["Yamamoto", "Kakizaki"]);
+        assert_eq!(db.series(s.id).unwrap().authors, s.authors);
     }
 
     #[test]

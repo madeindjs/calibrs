@@ -151,6 +151,8 @@ pub struct Series {
     /// Books that are CBR and could be converted to CBZ.
     pub convertible_count: i64,
     pub locked: bool,
+    /// Authors of its books, the most frequent first.
+    pub authors: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

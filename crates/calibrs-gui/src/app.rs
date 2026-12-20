@@ -2578,6 +2578,12 @@ pub fn series_card(
     } else {
         format!("{} books", s.book_count)
     };
+    let subtitle = match &s.authors[..] {
+        [] => count,
+        [a] => format!("{a} · {count}"),
+        [a, b] => format!("{a}, {b} · {count}"),
+        [a, b, rest @ ..] => format!("{a}, {b} +{} · {count}", rest.len()),
+    };
     let all_read = s.book_count > 0 && s.read_count == s.book_count;
     let mut menu = vec![
         (
@@ -2613,7 +2619,7 @@ pub fn series_card(
         progress: (s.book_count > 0).then(|| s.read_count as f32 / s.book_count as f32),
         read: all_read,
         title: s.name,
-        subtitle: Some(count),
+        subtitle: Some(subtitle),
         cover: s.cover_path,
         badge: None,
         pill: None,
@@ -3141,6 +3147,30 @@ mod tests {
     }
 
     #[test]
+    fn series_card_shows_authors_then_count() {
+        let series = |authors: &[&str]| Series {
+            id: 1,
+            library_id: 1,
+            name: "Ichi".into(),
+            description: None,
+            cover_path: None,
+            book_count: 10,
+            read_count: 0,
+            upgradable_count: 0,
+            convertible_count: 0,
+            locked: false,
+            authors: authors.iter().map(|a| a.to_string()).collect(),
+        };
+        let sub = |a: &[&str]| series_card(series(a), (false, false), None).subtitle;
+        assert_eq!(sub(&[]).as_deref(), Some("10 books"));
+        assert_eq!(sub(&["Yamamoto"]).as_deref(), Some("Yamamoto · 10 books"));
+        assert_eq!(
+            sub(&["A", "B", "C", "D"]).as_deref(),
+            Some("A, B +2 · 10 books")
+        );
+    }
+
+    #[test]
     fn series_can_be_sent_when_a_device_is_connected() {
         let series = Series {
             id: 3,
@@ -3153,6 +3183,7 @@ mod tests {
             upgradable_count: 0,
             convertible_count: 0,
             locked: false,
+            authors: Vec::new(),
         };
         let has_send = |c: &Card| {
             c.menu

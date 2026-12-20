@@ -17,7 +17,7 @@ fn field<'a>(label: &'a str, value: String) -> Element<'a, Message> {
     .into()
 }
 
-fn edit_form<'a>(form: &'a EditForm, book: &Book) -> Element<'a, Message> {
+fn edit_form<'a>(form: &'a EditForm, book: &Book, saving: bool) -> Element<'a, Message> {
     let input = |label: &'static str, value: &str, f: EditField| -> Element<'_, Message> {
         column![
             text(label).size(12).color(theme::MUTED),
@@ -62,8 +62,8 @@ fn edit_form<'a>(form: &'a EditForm, book: &Book) -> Element<'a, Message> {
         .color(theme::MUTED),
         cover_button,
         row![
-            button(text("Save"))
-                .on_press(Message::SaveEdit)
+            button(text(if saving { "Saving…" } else { "Save" }))
+                .on_press_maybe((!saving).then_some(Message::SaveEdit))
                 .padding([8, 18])
                 .style(theme::primary),
             button(text("Cancel"))
@@ -204,7 +204,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
             .into(),
     };
     let right = match &app.edit {
-        Some(form) => edit_form(form, book),
+        Some(form) => edit_form(form, book, app.saving.is_some()),
         None => details(app, book),
     };
     stack![

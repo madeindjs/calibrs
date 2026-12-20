@@ -281,7 +281,7 @@ pub(crate) fn patch_opf(xml: &str, edit: &BookEdit) -> Result<Option<String>> {
 /// Write `edit` into the EPUB at `path`. Returns `false` when the file already
 /// contained that metadata (and was therefore left untouched).
 pub fn write_epub_meta(path: &Path, edit: &BookEdit) -> Result<bool> {
-    let mut zip = zip::ZipArchive::new(std::fs::File::open(path)?)?;
+    let mut zip = super::open_zip(path)?;
     let container =
         String::from_utf8_lossy(&read_entry(&mut zip, "META-INF/container.xml")?).into_owned();
     let opf_path = rootfile(&container)?;
@@ -308,7 +308,7 @@ pub fn write_epub_meta(path: &Path, edit: &BookEdit) -> Result<bool> {
 /// and passed to `verify` before it atomically replaces the original.
 pub(crate) fn rewrite_archive(
     path: &Path,
-    zip: &mut zip::ZipArchive<std::fs::File>,
+    zip: &mut super::Zip,
     opf_path: &str,
     opf: &str,
     extra: &[(String, Vec<u8>)],
@@ -324,7 +324,7 @@ pub(crate) fn rewrite_archive(
 /// freshly written archive.
 pub(crate) fn rewrite_zip(
     path: &Path,
-    zip: &mut zip::ZipArchive<std::fs::File>,
+    zip: &mut super::Zip,
     replace_name: &str,
     replace_with: &str,
     extra: &[(String, Vec<u8>)],
@@ -337,9 +337,13 @@ pub(crate) fn rewrite_zip(
         .unwrap_or_default();
     let tmp = path.with_file_name(format!(".{file_name}.calibrs-tmp"));
     let result = (|| -> Result<()> {
+        let started = std::time::Instant::now();
         let options =
             SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
-        let mut out = zip::ZipWriter::new(std::fs::File::create(&tmp)?);
+        let mut out = zip::ZipWriter::new(std::io::BufWriter::with_capacity(
+            super::IO_BUFFER,
+            std::fs::File::create(&tmp)?,
+        ));
         for i in 0..zip.len() {
             let entry = zip.by_index_raw(i)?;
             if entry.name().is_ok_and(|n| n == replace_name) {
@@ -356,20 +360,50 @@ pub(crate) fn rewrite_zip(
             out.start_file(name.as_str(), options)?;
             out.write_all(data)?;
         }
-        let file = out.finish()?;
+        let file = out.finish()?.into_inner().map_err(|e| e.into_error())?;
         crate::sync::sync_file(&file)?;
         drop(file);
+        let written = started.elapsed();
 
         // Never replace the original with something we cannot read back.
         verify(&tmp)?;
-        std::fs::set_permissions(&tmp, std::fs::metadata(path)?.permissions())?;
+        let verified = started.elapsed();
+        copy_permissions(path, &tmp)?;
         std::fs::rename(&tmp, path)?;
+        tracing::debug!(
+            "rewrote {}: copy {written:.1?}, verify {:.1?}, replace {:.1?}",
+            path.display(),
+            verified - written,
+            started.elapsed() - verified
+        );
         Ok(())
     })();
     if result.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
     result
+}
+
+/// Give `to` the permissions of `from`. Network mounts such as GVFS (SMB
+/// shares on Linux) refuse `chmod` with `EOPNOTSUPP`; the server decides the
+/// permissions there anyway, so skip it instead of failing the save.
+fn copy_permissions(from: &Path, to: &Path) -> Result<()> {
+    match std::fs::set_permissions(to, std::fs::metadata(from)?.permissions()) {
+        Err(e) if is_unsupported(&e) => {
+            tracing::debug!("not copying permissions to {}: {e}", to.display());
+            Ok(())
+        }
+        result => Ok(result?),
+    }
+}
+
+fn is_unsupported(e: &std::io::Error) -> bool {
+    #[cfg(unix)]
+    // Equal on Linux, distinct on macOS.
+    if matches!(e.raw_os_error(), Some(c) if c == libc::EOPNOTSUPP || c == libc::ENOTSUP) {
+        return true;
+    }
+    e.kind() == std::io::ErrorKind::Unsupported
 }
 
 /// Patch the OPF of an EPUB held in memory (e.g. one just generated), copying

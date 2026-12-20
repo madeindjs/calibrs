@@ -172,8 +172,8 @@ fn actions<'a>(app: &'a App) -> Element<'a, Message> {
         .padding([6, 14])
         .style(theme::secondary);
     let save = button(
-        text(if t.saving {
-            "Saving…".to_owned()
+        text(if let Some((done, total)) = app.saving {
+            format!("Saving… {done}/{total}")
         } else {
             format!("Save {dirty} change{}", if dirty == 1 { "" } else { "s" })
         })
@@ -186,8 +186,10 @@ fn actions<'a>(app: &'a App) -> Element<'a, Message> {
         row![
             Space::new().width(Length::Fill),
             column_picker(app),
-            discard.on_press_maybe((dirty > 0 && !t.saving).then_some(Message::TableDiscard)),
-            save.on_press_maybe((dirty > 0 && !t.saving).then_some(Message::TableSave)),
+            discard.on_press_maybe(
+                (dirty > 0 && app.saving.is_none()).then_some(Message::TableDiscard)
+            ),
+            save.on_press_maybe((dirty > 0 && app.saving.is_none()).then_some(Message::TableSave)),
         ]
         .spacing(10)
         .align_y(Alignment::Center),

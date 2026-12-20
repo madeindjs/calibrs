@@ -129,7 +129,7 @@ fn patch_opf(xml: &str, opf_path: &str, ext: &str, media_type: &str) -> Result<P
 /// Replace the cover of the EPUB at `path` with the image in `bytes`.
 pub fn write_epub_cover(path: &Path, bytes: &[u8]) -> Result<()> {
     let (data, ext, media_type) = normalize(bytes)?;
-    let mut zip = zip::ZipArchive::new(std::fs::File::open(path)?)?;
+    let mut zip = super::open_zip(path)?;
     let container =
         String::from_utf8_lossy(&read_entry(&mut zip, "META-INF/container.xml")?).into_owned();
     let opf_path = rootfile(&container)?;

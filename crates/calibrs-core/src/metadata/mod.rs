@@ -34,6 +34,20 @@ pub fn extract(path: &Path) -> Result<Extracted> {
     }
 }
 
+/// A ZIP archive read through a large buffer. Network mounts (SMB over GVFS)
+/// pay a round trip per read call, so small unbuffered reads crawl there.
+pub(crate) type Zip = zip::ZipArchive<std::io::BufReader<std::fs::File>>;
+
+/// Buffer size for archive I/O on possibly remote files.
+pub(crate) const IO_BUFFER: usize = 1 << 20;
+
+pub(crate) fn open_zip(path: &Path) -> Result<Zip> {
+    let file = std::fs::File::open(path)?;
+    Ok(zip::ZipArchive::new(std::io::BufReader::with_capacity(
+        IO_BUFFER, file,
+    ))?)
+}
+
 pub(crate) fn is_image_name(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     !lower.contains("__macosx/")

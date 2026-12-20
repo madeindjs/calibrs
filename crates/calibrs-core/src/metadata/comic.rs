@@ -90,9 +90,7 @@ fn finish(
 }
 
 /// Name and text of the ComicInfo.xml entry of a CBZ, if it has one.
-pub(crate) fn find_comic_info(
-    zip: &mut zip::ZipArchive<std::fs::File>,
-) -> Option<(String, String)> {
+pub(crate) fn find_comic_info(zip: &mut super::Zip) -> Option<(String, String)> {
     let name = zip
         .file_names()
         .filter_map(|n| n.ok())
@@ -107,7 +105,7 @@ pub(crate) fn find_comic_info(
 }
 
 pub fn extract_cbz(path: &Path) -> Result<Extracted> {
-    let mut zip = zip::ZipArchive::new(std::fs::File::open(path)?)?;
+    let mut zip = super::open_zip(path)?;
     let names: Vec<String> = zip
         .file_names()
         .filter_map(|n| n.ok())

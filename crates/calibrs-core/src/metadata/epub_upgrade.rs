@@ -30,7 +30,7 @@ pub(crate) struct Upgraded {
 /// Upgrade the EPUB at `path` to EPUB 3 in place. Returns `false` when the
 /// book already is EPUB 3 (the file is then left untouched).
 pub fn upgrade_epub(path: &Path) -> Result<bool> {
-    let mut zip = zip::ZipArchive::new(std::fs::File::open(path)?)?;
+    let mut zip = super::open_zip(path)?;
     let container =
         String::from_utf8_lossy(&read_entry(&mut zip, "META-INF/container.xml")?).into_owned();
     let opf_path = rootfile(&container)?;

@@ -163,7 +163,7 @@ pub(crate) fn patch_comic_info(xml: Option<&str>, edit: &BookEdit) -> Result<Opt
 /// Write `edit` into the CBZ at `path`. Returns `false` when the file already
 /// contained that metadata (and was therefore left untouched).
 pub fn write_cbz_meta(path: &Path, edit: &BookEdit) -> Result<bool> {
-    let mut zip = zip::ZipArchive::new(std::fs::File::open(path)?)?;
+    let mut zip = super::open_zip(path)?;
     let existing = find_comic_info(&mut zip);
     let xml = existing.as_ref().map(|(_, x)| x.as_str());
     let Some(patched) = patch_comic_info(xml, edit)? else {

@@ -12,7 +12,7 @@ use crate::model::{BookEdit, Format, Id};
 use crate::organize;
 use crate::thumbs;
 use std::path::Path;
-use std::time::UNIX_EPOCH;
+use std::time::{Instant, UNIX_EPOCH};
 
 pub(crate) fn file_state(path: &Path) -> Result<(i64, i64)> {
     let md = std::fs::metadata(path)?;
@@ -28,8 +28,15 @@ pub(crate) fn file_state(path: &Path) -> Result<(i64, i64)> {
 /// leaves the database untouched. Other formats are only stored in the database.
 pub fn save_book(db: &Db, id: Id, edit: &BookEdit) -> Result<()> {
     // CBR cannot be written: convert it to CBZ so the metadata lives in the file.
+    let started = Instant::now();
     convert_book(db, id)?;
     let book = db.book(id)?;
+    let size = std::fs::metadata(&book.path).map_or(0, |m| m.len());
+    tracing::info!(
+        "saving book {id}: {} ({:.1} MB)",
+        book.path.display(),
+        size as f64 / 1e6
+    );
     let rewritten = match book.format {
         Format::Epub => write_epub_meta(&book.path, edit)?,
         Format::Cbz => write_cbz_meta(&book.path, edit)?,
@@ -47,6 +54,15 @@ pub fn save_book(db: &Db, id: Id, edit: &BookEdit) -> Result<()> {
     if let Err(e) = organize::move_book(db, id) {
         tracing::warn!("organizing book {id}: {e}");
     }
+    tracing::info!(
+        "saved book {id} in {:.1?}{}",
+        started.elapsed(),
+        if rewritten {
+            ""
+        } else {
+            " (file already up to date)"
+        }
+    );
     Ok(())
 }
 

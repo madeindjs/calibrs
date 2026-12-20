@@ -197,7 +197,7 @@ pub enum Message {
     TableFillCancel,
     TableDiscard,
     TableSave,
-    TableSaved(Vec<(Id, Result<(), String>)>),
+    Saved(SaveProgress),
 
     NewLibraryName(String),
     NewLibraryKind(LibraryKind),
@@ -370,6 +370,19 @@ impl std::fmt::Display for ScreenChoice {
 pub struct SendProgress {
     pub title: String,
     pub result: Result<PathBuf, String>,
+    /// Books handled so far, including this one, out of `total`.
+    pub done: usize,
+    pub total: usize,
+    /// Books that failed so far, including this one.
+    pub failed: usize,
+}
+
+/// A book whose metadata edit was saved, as one step of a save.
+#[derive(Debug, Clone)]
+pub struct SaveProgress {
+    pub id: Id,
+    pub title: String,
+    pub result: Result<(), String>,
     /// Books handled so far, including this one, out of `total`.
     pub done: usize,
     pub total: usize,
@@ -583,6 +596,8 @@ pub struct App {
     pending_rescan: HashSet<Id>,
     pub status: Option<String>,
     pub upgrading: bool,
+    /// Metadata edits being written: books done out of the total.
+    pub saving: Option<(usize, usize)>,
     /// E-readers currently connected over USB.
     pub devices: Vec<Device>,
     /// Books stored on each connected device, by mount point (absent while loading).
@@ -644,6 +659,7 @@ impl App {
             pending_rescan: HashSet::new(),
             status: None,
             upgrading: false,
+            saving: None,
             devices: Vec::new(),
             device_books: HashMap::new(),
             device_keys: HashSet::new(),
@@ -1250,6 +1266,52 @@ impl App {
             }
         });
         Task::run(stream, Message::SentToKobo)
+    }
+
+    /// Write metadata edits into the files one after the other in the
+    /// background. Each book reports a [`SaveProgress`].
+    fn save_books(&mut self, edits: Vec<(Id, BookEdit)>) -> Task<Message> {
+        if self.saving.is_some() || edits.is_empty() {
+            return Task::none();
+        }
+        let total = edits.len();
+        self.saving = Some((0, total));
+        self.status = Some(match &edits[..] {
+            [(_, edit)] => format!("Saving “{}”…", edit.title),
+            _ => format!("Saving {total} books…"),
+        });
+        let db_path = self.paths.db.clone();
+        let stream = iced::stream::channel(10, async move |mut output| {
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            std::thread::spawn(move || {
+                let db = Db::open(&db_path).map_err(|e| e.to_string());
+                let mut failed = 0;
+                for (done, (id, edit)) in edits.into_iter().enumerate() {
+                    let result = match &db {
+                        Ok(db) => edit::save_book(db, id, &edit).map_err(|e| e.to_string()),
+                        Err(e) => Err(e.clone()),
+                    };
+                    failed += usize::from(result.is_err());
+                    let progress = SaveProgress {
+                        id,
+                        title: edit.title,
+                        result,
+                        done: done + 1,
+                        total,
+                        failed,
+                    };
+                    if tx.send(progress).is_err() {
+                        break;
+                    }
+                }
+            });
+            while let Some(progress) = rx.recv().await {
+                if output.send(progress).await.is_err() {
+                    break;
+                }
+            }
+        });
+        Task::run(stream, Message::Saved)
     }
 
     fn save_config(&mut self) {
@@ -1892,16 +1954,13 @@ impl App {
                 }
             }
             Message::SaveEdit => {
-                if let (Ok(db), Some(form), Some(book)) = (&self.db, &self.edit, &self.book) {
+                if let (Some(form), Some(book)) = (&self.edit, &self.book) {
                     if form.title.trim().is_empty() {
                         self.status = Some("The title cannot be empty".into());
                         return Task::none();
                     }
-                    let r = edit::save_book(db, book.id, &form.to_edit());
-                    if self.report(r).is_some() {
-                        self.edit = None;
-                        self.reload();
-                    }
+                    let edits = vec![(book.id, form.to_edit())];
+                    return self.save_books(edits);
                 }
             }
             Message::CancelEdit => self.edit = None,
@@ -1974,9 +2033,6 @@ impl App {
             Message::TableFillCancel => self.table.fill = None,
             Message::TableDiscard => self.table.discard(),
             Message::TableSave => {
-                if self.table.saving {
-                    return Task::none();
-                }
                 let edits = match self.table.pending_edits() {
                     Ok(edits) if edits.is_empty() => return Task::none(),
                     Ok(edits) => edits,
@@ -1985,46 +2041,34 @@ impl App {
                         return Task::none();
                     }
                 };
-                self.table.saving = true;
-                let db_path = self.paths.db.clone();
-                let (tx, rx) = tokio::sync::oneshot::channel();
-                std::thread::spawn(move || {
-                    let results = match Db::open(&db_path) {
-                        Ok(db) => edit::save_batch(&db, &edits)
-                            .into_iter()
-                            .map(|(id, r)| (id, r.map_err(|e| e.to_string())))
-                            .collect(),
-                        Err(e) => edits
-                            .iter()
-                            .map(|(id, _)| (*id, Err(e.to_string())))
-                            .collect(),
-                    };
-                    let _ = tx.send(results);
-                });
-                return Task::perform(
-                    async move { rx.await.unwrap_or_default() },
-                    Message::TableSaved,
-                );
+                return self.save_books(edits);
             }
-            Message::TableSaved(results) => {
-                self.table.saving = false;
-                let mut failed = 0;
-                for (id, result) in &results {
-                    match result {
-                        Ok(()) => {
-                            self.table.drafts.remove(id);
-                        }
-                        Err(e) => {
-                            failed += 1;
-                            tracing::error!("saving book {id}: {e}");
+            Message::Saved(p) => {
+                match &p.result {
+                    Ok(()) => {
+                        self.table.drafts.remove(&p.id);
+                        if self.book.as_ref().is_some_and(|b| b.id == p.id) {
+                            self.edit = None;
                         }
                     }
+                    Err(e) => tracing::error!("saving book {} (“{}”): {e}", p.id, p.title),
                 }
-                let saved = results.len() - failed;
-                self.status = Some(if failed == 0 {
-                    format!("Saved {saved} book{}", if saved == 1 { "" } else { "s" })
-                } else {
-                    format!("Saved {saved}, {failed} failed (kept as pending edits, see logs)")
+                if p.done < p.total {
+                    self.saving = Some((p.done, p.total));
+                    self.status = Some(format!("Saving… {}/{} (“{}”)", p.done, p.total, p.title));
+                    return Task::none();
+                }
+                self.saving = None;
+                let saved = p.total - p.failed;
+                self.status = Some(match (&p.result, p.total) {
+                    (Err(e), 1) => format!("Error: {e}"),
+                    _ if p.failed == 0 => {
+                        format!("Saved {saved} book{}", if saved == 1 { "" } else { "s" })
+                    }
+                    _ => format!(
+                        "Saved {saved}, {} failed (kept as pending edits, see logs)",
+                        p.failed
+                    ),
                 });
                 self.reload();
             }

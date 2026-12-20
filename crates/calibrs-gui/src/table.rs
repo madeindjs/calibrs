@@ -90,7 +90,6 @@ pub struct TableState {
     pub books: Vec<Book>,
     /// Edited rows only; a row whose draft equals the stored values is removed.
     pub drafts: HashMap<Id, EditForm>,
-    pub saving: bool,
     /// The open "Update for all" dialog: the column and the value typed.
     pub fill: Option<(Column, String)>,
 }
@@ -100,7 +99,6 @@ impl Default for TableState {
         TableState {
             books: Vec::new(),
             drafts: HashMap::new(),
-            saving: false,
             sort: None,
             visible: Column::DEFAULT.to_vec(),
             columns_open: false,

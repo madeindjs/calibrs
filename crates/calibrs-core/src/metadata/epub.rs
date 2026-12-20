@@ -188,7 +188,7 @@ pub(crate) fn parse_opf(xml: &str, opf_path: &str) -> Result<(BookMeta, Option<S
 }
 
 pub fn extract(path: &Path) -> Result<Extracted> {
-    let mut zip = zip::ZipArchive::new(std::fs::File::open(path)?)?;
+    let mut zip = super::open_zip(path)?;
     let container =
         String::from_utf8_lossy(&read_entry(&mut zip, "META-INF/container.xml")?).into_owned();
     let opf_path = rootfile(&container)?;

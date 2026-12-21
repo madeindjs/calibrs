@@ -212,6 +212,8 @@ pub enum Message {
     PickImport(Id),
     ImportPicked(Id, Vec<PathBuf>),
     LibraryFormatChanged(Id, String),
+    /// Hide a library from the combined views (`true`), or show it again.
+    SetLibraryHidden(Id, bool),
     /// A preset format chosen for a library (`None`: files are not moved).
     OrganizePreset(Id, Option<&'static str>),
     /// "Custom" chosen among the organize formats: show the editor.
@@ -922,7 +924,7 @@ impl App {
             if searching {
                 let scope = match &self.route {
                     Route::Kind(k) => Scope::Kind(*k),
-                    _ => Scope::All,
+                    _ => Scope::Shown,
                 };
                 let q = BookQuery {
                     scope,
@@ -939,7 +941,8 @@ impl App {
                     for kind in LibraryKind::ALL.iter().copied() {
                         let scope = Scope::Kind(kind);
                         let count = db.book_count(scope)?;
-                        if count == 0 && !self.libraries.iter().any(|l| l.kind == kind) {
+                        if count == 0 && !self.libraries.iter().any(|l| l.kind == kind && !l.hidden)
+                        {
                             continue;
                         }
                         cards.push(kind_pile(kind, count, db.sample_covers(scope, 3)?));
@@ -986,6 +989,7 @@ impl App {
                 Route::Reader(id) => self.book = Some(db.book(*id)?),
                 Route::Table(scope) => {
                     let mut q = BookQuery {
+                        scope: Scope::Shown,
                         search,
                         sort: self.config.sort,
                         ..Default::default()
@@ -1030,6 +1034,7 @@ impl App {
                         ("Show in folder".to_owned(), Message::RevealLibrary(lib.id)),
                         ("Import files…".to_owned(), Message::PickImport(lib.id)),
                         ("Rescan".to_owned(), Message::Rescan(lib.id)),
+                        visibility_entry(lib),
                     ];
                     self.cards = vec![pile];
                     self.organize_samples = db.sample_books(lib.id, 3)?;
@@ -2253,6 +2258,15 @@ impl App {
                     }
                 }
             }
+            Message::SetLibraryHidden(id, hidden) => {
+                if let Ok(db) = &self.db {
+                    let r = db.set_library_hidden(id, hidden);
+                    if self.report(r).is_some() {
+                        self.reload_libraries();
+                        self.reload();
+                    }
+                }
+            }
             Message::OrganizePreset(id, format) => {
                 self.organize_custom = false;
                 return self.update(Message::LibraryFormatChanged(
@@ -2705,7 +2719,17 @@ pub fn library_status(lib: &Library, scanning: Option<&ScanProgress>) -> String 
             ScanPhase::Organizing => "organizing…".into(),
         },
         (None, false) => "folder not found".into(),
+        (None, true) if lib.hidden => format!("{} · hidden", lib.kind.label()),
         (None, true) => lib.kind.label().to_owned(),
+    }
+}
+
+/// Context menu entry hiding the library from the combined views, or showing it again.
+fn visibility_entry(lib: &Library) -> (String, Message) {
+    if lib.hidden {
+        ("Show".to_owned(), Message::SetLibraryHidden(lib.id, false))
+    } else {
+        ("Hide".to_owned(), Message::SetLibraryHidden(lib.id, true))
     }
 }
 
@@ -2730,6 +2754,7 @@ fn library_pile(lib: &Library, status: String, covers: Vec<PathBuf>) -> Card {
             ("Settings".to_owned(), settings),
             ("Import files…".to_owned(), Message::PickImport(lib.id)),
             ("Rescan".to_owned(), Message::Rescan(lib.id)),
+            visibility_entry(lib),
         ],
     }
 }
@@ -3312,12 +3337,28 @@ mod tests {
             kind: LibraryKind::Books,
             last_scan_at: None,
             organize_format: None,
+            hidden: false,
         };
         let card = library_pile(&lib, String::new(), Vec::new());
         assert!(
             card.menu
                 .iter()
                 .any(|(_, m)| matches!(m, Message::PickImport(4)))
+        );
+        assert!(
+            card.menu
+                .iter()
+                .any(|(_, m)| matches!(m, Message::SetLibraryHidden(4, true)))
+        );
+        let hidden = Library {
+            hidden: true,
+            ..lib
+        };
+        let card = library_pile(&hidden, String::new(), Vec::new());
+        assert!(
+            card.menu
+                .iter()
+                .any(|(_, m)| matches!(m, Message::SetLibraryHidden(4, false)))
         );
     }
 

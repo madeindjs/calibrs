@@ -112,6 +112,7 @@ fn library_from_row(r: &Row) -> rusqlite::Result<Library> {
         kind: LibraryKind::parse(&r.get::<_, String>(3)?).unwrap_or_default(),
         last_scan_at: r.get(4)?,
         organize_format: r.get(5)?,
+        hidden: r.get(6)?,
     })
 }
 
@@ -160,7 +161,7 @@ impl Db {
 
     pub fn libraries(&self) -> Result<Vec<Library>> {
         let mut st = self.conn.prepare(
-            "SELECT id, name, root_path, kind, last_scan_at, organize_format FROM libraries ORDER BY name COLLATE natsort",
+            "SELECT id, name, root_path, kind, last_scan_at, organize_format, hidden FROM libraries ORDER BY name COLLATE natsort",
         )?;
         let rows = st.query_map([], library_from_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -169,7 +170,7 @@ impl Db {
     pub fn library(&self, id: Id) -> Result<Library> {
         self.conn
             .query_row(
-                "SELECT id, name, root_path, kind, last_scan_at, organize_format FROM libraries WHERE id = ?1",
+                "SELECT id, name, root_path, kind, last_scan_at, organize_format, hidden FROM libraries WHERE id = ?1",
                 [id],
                 library_from_row,
             )
@@ -193,6 +194,15 @@ impl Db {
         self.conn.execute(
             "UPDATE libraries SET organize_format = ?2 WHERE id = ?1",
             params![id, format],
+        )?;
+        Ok(())
+    }
+
+    /// Hide the library from the combined views, or show it again.
+    pub fn set_library_hidden(&self, id: Id, hidden: bool) -> Result<()> {
+        self.conn.execute(
+            "UPDATE libraries SET hidden = ?2 WHERE id = ?1",
+            params![id, hidden],
         )?;
         Ok(())
     }
@@ -404,7 +414,7 @@ impl Db {
         let mut args: Vec<Value> = Vec::new();
         if let Some((cond, v)) = q.scope.condition("b.library_id") {
             sql.push_str(&format!(" AND {cond}"));
-            args.push(v);
+            args.extend(v);
         }
         if let Some(id) = q.series_id {
             sql.push_str(" AND b.series_id = ?");
@@ -480,7 +490,7 @@ impl Db {
         let mut args: Vec<Value> = Vec::new();
         if let Some((cond, v)) = scope.condition("s.library_id") {
             sql.push_str(&format!(" AND {cond}"));
-            args.push(v);
+            args.extend(v);
         }
         if let Some(fts) = search.and_then(fts_query) {
             sql.push_str(
@@ -510,7 +520,7 @@ impl Db {
         let mut args: Vec<Value> = Vec::new();
         if let Some((cond, v)) = scope.condition("b.library_id") {
             sql.push_str(&format!(" AND {cond}"));
-            args.push(v);
+            args.extend(v);
         }
         sql.push_str(" GROUP BY a.id ORDER BY a.sort_name COLLATE natsort");
         let mut st = self.conn.prepare(&sql)?;
@@ -524,7 +534,7 @@ impl Db {
         let mut args: Vec<Value> = Vec::new();
         if let Some((cond, v)) = scope.condition("b.library_id") {
             sql.push_str(&format!(" AND {cond}"));
-            args.push(v);
+            args.extend(v);
         }
         Ok(self
             .conn
@@ -548,7 +558,7 @@ impl Db {
         let mut args: Vec<Value> = Vec::new();
         if let Some((cond, v)) = scope.condition("b.library_id") {
             sql.push_str(&format!(" AND {cond}"));
-            args.push(v);
+            args.extend(v);
         }
         sql.push_str(") WHERE rank = 1 ORDER BY recent DESC, latest DESC LIMIT ?");
         args.push((limit as i64).into());
@@ -929,6 +939,51 @@ mod tests {
         assert_eq!(libs[0].root_path, PathBuf::from("/lib"));
         db.remove_library(id).unwrap();
         assert!(db.libraries().unwrap().is_empty());
+    }
+
+    #[test]
+    fn hidden_libraries_are_left_out_of_combined_scopes() {
+        let (db, mine) = db_with_lib(LibraryKind::Comics);
+        let kids = db
+            .add_library("Kids", Path::new("/kids"), LibraryKind::Comics)
+            .unwrap();
+        db.upsert_book(&new_book(mine, "/lib/a.cbz", "Mine", Some("M"), Some(1.0)))
+            .unwrap();
+        db.upsert_book(&new_book(
+            kids,
+            "/kids/b.cbz",
+            "Theirs",
+            Some("K"),
+            Some(1.0),
+        ))
+        .unwrap();
+        db.set_library_hidden(kids, true).unwrap();
+        assert!(db.library(kids).unwrap().hidden);
+
+        let titles = |scope| -> Vec<String> {
+            db.books(&BookQuery {
+                scope,
+                ..Default::default()
+            })
+            .unwrap()
+            .into_iter()
+            .map(|b| b.title)
+            .collect()
+        };
+        assert_eq!(titles(Scope::Shown), ["Mine"]);
+        assert_eq!(titles(Scope::Kind(LibraryKind::Comics)), ["Mine"]);
+        assert_eq!(titles(Scope::Library(kids)), ["Theirs"]);
+        assert_eq!(titles(Scope::All), ["Mine", "Theirs"]);
+        assert_eq!(db.book_count(Scope::Kind(LibraryKind::Comics)).unwrap(), 1);
+        let series = db.series_list(Scope::Shown, None, SortBy::Title).unwrap();
+        assert_eq!(series.len(), 1);
+        assert_eq!(
+            db.authors(Scope::Shown).unwrap(),
+            [("Eiichiro Oda".to_owned(), 1)]
+        );
+
+        db.set_library_hidden(kids, false).unwrap();
+        assert_eq!(titles(Scope::Shown), ["Mine", "Theirs"]);
     }
 
     #[test]

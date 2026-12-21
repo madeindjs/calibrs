@@ -23,19 +23,27 @@ fn libraries(app: &App) -> Element<'_, Message> {
             .into();
     }
     column(app.libraries.iter().map(|lib| {
-        button(
-            column![
-                text(&lib.name).size(14),
-                text(lib.root_path.display().to_string())
-                    .size(12)
-                    .color(theme::MUTED),
-            ]
-            .spacing(2),
-        )
-        .on_press(Message::Navigate(Route::LibrarySettings(lib.id)))
-        .width(Length::Fill)
-        .padding([8, 10])
-        .style(theme::nav(false))
+        let id = lib.id;
+        row![
+            button(
+                column![
+                    text(&lib.name).size(14),
+                    text(lib.root_path.display().to_string())
+                        .size(12)
+                        .color(theme::MUTED),
+                ]
+                .spacing(2),
+            )
+            .on_press(Message::Navigate(Route::LibrarySettings(id)))
+            .width(Length::Fill)
+            .padding([8, 10])
+            .style(theme::nav(false)),
+            toggler(!lib.hidden)
+                .label("Shown")
+                .on_toggle(move |shown| Message::SetLibraryHidden(id, !shown)),
+        ]
+        .spacing(12)
+        .align_y(Alignment::Center)
         .into()
     }))
     .spacing(2)

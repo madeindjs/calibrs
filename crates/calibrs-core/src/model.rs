@@ -50,22 +50,30 @@ impl LibraryKind {
 /// Which libraries a listing covers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Scope {
+    /// Every library, hidden ones included.
     #[default]
     All,
-    /// Every library of one type (books, comics or manga).
+    /// Every library that is not hidden: what the combined views show.
+    Shown,
+    /// Every library of one type (books, comics or manga) that is not hidden.
     Kind(LibraryKind),
+    /// One library, even hidden.
     Library(Id),
 }
 
 impl Scope {
-    /// SQL condition on a `library_id` column, with its bound value.
-    pub fn condition(self, column: &str) -> Option<(String, rusqlite::types::Value)> {
+    /// SQL condition on a `library_id` column, with its bound values.
+    pub fn condition(self, column: &str) -> Option<(String, Vec<rusqlite::types::Value>)> {
         match self {
             Scope::All => None,
-            Scope::Library(id) => Some((format!("{column} = ?"), id.into())),
+            Scope::Shown => Some((
+                format!("{column} IN (SELECT id FROM libraries WHERE NOT hidden)"),
+                Vec::new(),
+            )),
+            Scope::Library(id) => Some((format!("{column} = ?"), vec![id.into()])),
             Scope::Kind(k) => Some((
-                format!("{column} IN (SELECT id FROM libraries WHERE kind = ?)"),
-                k.as_str().to_owned().into(),
+                format!("{column} IN (SELECT id FROM libraries WHERE kind = ? AND NOT hidden)"),
+                vec![k.as_str().to_owned().into()],
             )),
         }
     }
@@ -135,6 +143,9 @@ pub struct Library {
     pub last_scan_at: Option<i64>,
     /// Path template used to organize files, e.g. `{series}/{authors} - {title}`.
     pub organize_format: Option<String>,
+    /// Left out of the combined views (home, types, search) until shown again.
+    /// Still scanned, and still synced with devices.
+    pub hidden: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]

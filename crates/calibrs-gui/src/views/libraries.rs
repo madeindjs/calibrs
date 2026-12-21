@@ -8,7 +8,7 @@ use crate::views::settings::card;
 use calibrs_core::model::{Id, Library, LibraryKind};
 use calibrs_core::organize;
 use iced::widget::{
-    Space, button, column, container, pick_list, row, scrollable, text, text_input,
+    Space, button, column, container, pick_list, row, scrollable, text, text_input, toggler,
 };
 use iced::{Alignment, Element, Length};
 
@@ -170,8 +170,19 @@ pub fn settings_view(app: &App, id: Id) -> Element<'_, Message> {
     .spacing(12)
     .align_y(Alignment::Center);
 
+    let visibility = column![
+        toggler(!lib.hidden)
+            .label("Show in Home, the library types, the search and the metadata table")
+            .on_toggle(move |shown| Message::SetLibraryHidden(id, !shown)),
+        text("A hidden library is still scanned and synced with your devices; only browsing leaves it out.")
+            .size(12)
+            .color(theme::MUTED),
+    ]
+    .spacing(8);
+
     let settings = column![
         card("Folder", folder),
+        card("Visibility", visibility),
         card("Organize files", organize_view(app, lib))
     ]
     .spacing(16)

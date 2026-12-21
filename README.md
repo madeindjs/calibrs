@@ -74,6 +74,10 @@ you configure per format. There is no built-in editor.
 - **Series**: comics and manga are grouped by folder, `ComicInfo.xml` or file name
   (`One Piece v012 c1050.cbz`). EPUB series come from Calibre / EPUB3 metadata.
 - **Multiple libraries**, each with its own type and folder.
+- **Hide a library**: right-click it (or use the toggles in *Settings* and in its
+  settings) to keep it out of Home, the library types, the search and the metadata
+  table, for example to keep the children's comics apart from yours. A hidden library
+  is still scanned and synced with your devices.
 - **Batch metadata editor**: the *⋮ → Edit metadata* menu entry lists the books
   of the current screen (everything from Home, one type, one series or one book) as
   editable rows (title, authors, series, index; click a column header to sort).

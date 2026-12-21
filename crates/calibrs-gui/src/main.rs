@@ -1,5 +1,6 @@
 mod app;
 mod app_menu;
+mod desktop;
 mod dock;
 mod reader;
 mod table;
@@ -16,6 +17,7 @@ fn main() -> iced::Result {
                 .unwrap_or_else(|_| EnvFilter::new("calibrs=info,calibrs_core=info,warn")),
         )
         .init();
+    desktop::register();
 
     iced::application(App::new, App::update, views::view)
         .title(App::title)
@@ -28,6 +30,11 @@ fn main() -> iced::Result {
                 None,
             )
             .ok(),
+            #[cfg(target_os = "linux")]
+            platform_specific: iced::window::settings::PlatformSpecific {
+                application_id: desktop::APP_ID.to_owned(),
+                ..Default::default()
+            },
             ..Default::default()
         })
         .centered()

@@ -115,6 +115,11 @@ was not found`. Then:
 cargo run --release --bin calibrs
 ```
 
+On Linux, calibrs adds itself to the application menu at startup (a `.desktop` entry
+and its icon in `~/.local/share`), which GNOME and other Wayland desktops need to show
+its logo. The entry keeps pointing to the first binary that wrote it until that
+binary is removed.
+
 Then open **Settings → Add a library**, pick a folder and choose its type:
 
 | Type   | Grouping                                                             |

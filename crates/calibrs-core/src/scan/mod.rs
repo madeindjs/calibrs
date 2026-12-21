@@ -117,11 +117,24 @@ pub fn preview_folder(root: &Path, covers_dir: &Path, max_covers: usize) -> Fold
     FolderPreview { counts, covers }
 }
 
-/// Read one file into a `NewBook`. Never fails: unreadable files are still
-/// listed (title from the file name) and the error is returned alongside.
-fn process(library: &Library, covers_dir: &Path, f: &FoundFile) -> (NewBook, Option<String>) {
+/// A file read by [`process`], with the error that kept its metadata out.
+type Processed = (NewBook, Option<String>);
+
+/// Read one file into a `NewBook`. Unreadable files are still listed (title
+/// from the file name) and the error is returned alongside. `None` when the
+/// file is gone: on SMB, a file deleted while open elsewhere stays listed but
+/// cannot be opened until that handle is closed, so it is not a book.
+fn process(
+    library: &Library,
+    covers_dir: &Path,
+    f: &FoundFile,
+) -> Option<Processed> {
     let (extracted, error) = match metadata::extract(&f.path) {
         Ok(ex) => (ex, None),
+        Err(crate::Error::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
+            tracing::warn!("{} is listed but cannot be opened, skipped", f.path.display());
+            return None;
+        }
         Err(e) => (metadata::Extracted::default(), Some(e.to_string())),
     };
     let resolved = series::resolve(library.kind, &library.root_path, &f.path, extracted.meta);
@@ -146,7 +159,7 @@ fn process(library: &Library, covers_dir: &Path, f: &FoundFile) -> (NewBook, Opt
         meta: resolved.meta,
         cover_path,
     };
-    (book, error)
+    Some((book, error))
 }
 
 /// Scan a library: new and modified files are (re)read in parallel, then all
@@ -172,20 +185,15 @@ pub fn scan_library(
 
     let known = db.file_states(library_id)?;
     let found = walk(&library.root_path);
-    let found_paths: HashSet<&Path> = found.iter().map(|f| f.path.as_path()).collect();
     let changed: Vec<&FoundFile> = found
         .iter()
         .filter(|f| known.get(&f.path) != Some(&(f.mtime, f.size)))
-        .collect();
-    let removed: Vec<&PathBuf> = known
-        .keys()
-        .filter(|p| !found_paths.contains(p.as_path()))
         .collect();
 
     let total = changed.len();
     on_event(ScanEvent::Started { library_id, total });
     let done = AtomicUsize::new(0);
-    let processed: Vec<(NewBook, Option<String>)> = changed
+    let processed: Vec<(&Path, Option<Processed>)> = changed
         .par_iter()
         .map(|f| {
             let r = process(library, covers_dir, f);
@@ -195,12 +203,26 @@ pub fn scan_library(
                 done,
                 total,
             });
-            r
+            (f.path.as_path(), r)
         })
+        .collect();
+    let vanished: HashSet<&Path> = processed
+        .iter()
+        .filter(|(_, r)| r.is_none())
+        .map(|(p, _)| *p)
+        .collect();
+    let found_paths: HashSet<&Path> = found
+        .iter()
+        .map(|f| f.path.as_path())
+        .filter(|p| !vanished.contains(p))
+        .collect();
+    let removed: Vec<&PathBuf> = known
+        .keys()
+        .filter(|p| !found_paths.contains(p.as_path()))
         .collect();
 
     db.transaction(|db| {
-        for (book, error) in &processed {
+        for (book, error) in processed.iter().filter_map(|(_, r)| r.as_ref()) {
             db.upsert_book(book)?;
             if known.contains_key(&book.path) {
                 summary.updated += 1;

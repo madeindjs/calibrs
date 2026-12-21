@@ -1320,6 +1320,13 @@ impl App {
     }
 
     fn start_scan(&mut self, library_id: Id) -> Task<Message> {
+        // A scan reading files while they are rewritten and moved makes the
+        // moves fail (and on SMB, files deleted while open linger): run it
+        // once the save ends.
+        if self.saving.is_some() {
+            self.pending_rescan.insert(library_id);
+            return Task::none();
+        }
         self.run_scan(library_id, Vec::new())
     }
 
@@ -2071,6 +2078,16 @@ impl App {
                     ),
                 });
                 self.reload();
+                let pending: Vec<Id> = self
+                    .pending_rescan
+                    .iter()
+                    .copied()
+                    .filter(|id| !self.scanning.contains_key(id))
+                    .collect();
+                return Task::batch(pending.into_iter().map(|id| {
+                    self.pending_rescan.remove(&id);
+                    self.start_scan(id)
+                }));
             }
 
             Message::NewLibraryName(name) => {

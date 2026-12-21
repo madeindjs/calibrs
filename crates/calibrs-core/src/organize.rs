@@ -213,13 +213,22 @@ pub(crate) fn copy_file(from: &Path, to: &Path) -> std::io::Result<()> {
     dst.sync_all()
 }
 
+/// Move `from` to `to`. Only a move across devices falls back to copy then
+/// delete: any other rename failure (typically a file in use on an SMB share)
+/// is reported as is. Deleting a file another handle has open on SMB does not
+/// remove it: it lingers as a "delete pending" entry that is listed but can be
+/// neither opened nor deleted until the server drops that handle.
 fn move_file(from: &Path, to: &Path) -> Result<()> {
-    if std::fs::rename(from, to).is_ok() {
-        return Ok(());
+    match std::fs::rename(from, to) {
+        Ok(()) => return Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => {}
+        Err(e) => return Err(e.into()),
     }
-    // Across devices: copy, then delete the source.
     copy_file(from, to)?;
-    std::fs::remove_file(from)?;
+    if let Err(e) = std::fs::remove_file(from) {
+        let _ = std::fs::remove_file(to);
+        return Err(e.into());
+    }
     Ok(())
 }
 

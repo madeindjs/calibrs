@@ -432,6 +432,31 @@ fn grayscale_epub(book: &Path, profile: &ComicProfile, right_to_left: bool) -> R
     Ok(epub)
 }
 
+/// CSS added to a fixed-layout book's KEPUB. The conversion wraps each page's
+/// content in `div#book-columns > div#book-inner`, which have no height: a
+/// page drawn as the CSS background of an empty `height: 100%` div (as
+/// InDesign exports do) then collapses to nothing and its picture disappears.
+/// The page's own size is set on `body`, so the divs can fill it.
+const FIXED_LAYOUT_CSS: &str = "div#book-columns, div#book-inner { height: 100%; }";
+
+/// The EPUB's package says its pages are pre-paginated (fixed layout).
+fn is_fixed_layout(epub: &[u8]) -> bool {
+    let fixed = || -> Option<bool> {
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(epub)).ok()?;
+        let container = metadata::epub::read_entry(&mut zip, "META-INF/container.xml").ok()?;
+        let opf_path = metadata::epub::rootfile(&String::from_utf8_lossy(&container)).ok()?;
+        let opf = metadata::epub::read_entry(&mut zip, &opf_path).ok()?;
+        let opf = String::from_utf8_lossy(&opf);
+        let doc = roxmltree::Document::parse(&opf).ok()?;
+        Some(doc.descendants().any(|n| {
+            n.has_tag_name("meta")
+                && n.attribute("property") == Some("rendition:layout")
+                && n.text().map(str::trim) == Some("pre-paginated")
+        }))
+    };
+    fixed().unwrap_or(false)
+}
+
 /// Convert an EPUB to KEPUB and write it atomically over `replace`, or else
 /// into the device's `calibrs` folder, named after `book`.
 fn write_kepub(
@@ -452,7 +477,11 @@ fn write_kepub(
             r.display()
         )));
     }
-    let converted = kepubverto::convert(epub).map_err(|e| invalid(e.to_string()))?;
+    let mut options = kepubverto::Options::default();
+    if is_fixed_layout(epub) {
+        options.css.push(FIXED_LAYOUT_CSS.to_owned());
+    }
+    let converted = kepubverto::convert_with(epub, &options).map_err(|e| invalid(e.to_string()))?;
     let (dir, target) = match replace {
         Some(r) => (r.parent().unwrap_or(&device.mount).to_owned(), r.to_owned()),
         None => {
@@ -519,8 +548,14 @@ mod tests {
     }
 
     fn sample_epub(path: &Path) {
+        sample_epub_with(path, "");
+    }
+
+    /// A one-page EPUB 3 whose package metadata ends with `extra_meta`.
+    fn sample_epub_with(path: &Path, extra_meta: &str) {
         let container = r#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#;
-        let opf = r#"<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="id">x</dc:identifier><dc:title>T</dc:title><dc:language>en</dc:language></metadata><manifest><item id="c" href="c.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c"/></spine></package>"#;
+        let opf = r#"<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="id">x</dc:identifier><dc:title>T</dc:title><dc:language>en</dc:language>{extra_meta}</metadata><manifest><item id="c" href="c.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c"/></spine></package>"#;
+        let opf = opf.replace("{extra_meta}", extra_meta);
         let page = r#"<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"><head><title>T</title></head><body><p>Hello world.</p></body></html>"#;
         metadata::testutil::write_zip(
             path,
@@ -531,6 +566,35 @@ mod tests {
                 ("c.xhtml", page.as_bytes()),
             ],
         );
+    }
+
+    fn sent_page(sent: &Path) -> String {
+        let out = std::fs::read(sent).unwrap();
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(out)).unwrap();
+        let mut page = String::new();
+        std::io::Read::read_to_string(&mut zip.by_name("c.xhtml").unwrap(), &mut page).unwrap();
+        page
+    }
+
+    #[test]
+    fn fixed_layout_pages_fill_the_kobo_wrapper() {
+        let dir = tempfile::tempdir().unwrap();
+        let device = fake_kobo(dir.path());
+        let fixed = dir.path().join("fixed.epub");
+        sample_epub_with(
+            &fixed,
+            r#"<meta property="rendition:layout"> pre-paginated </meta>"#,
+        );
+        let page = sent_page(&send_epub(&fixed, &device, None).unwrap());
+        assert!(page.contains("book-inner"), "converted: {page}");
+        // kepubverto writes the rule compacted: `{height:100%;}`.
+        assert!(page.contains("height:100%"), "converted: {page}");
+
+        let flowing = dir.path().join("flowing.epub");
+        sample_epub(&flowing);
+        let page = sent_page(&send_epub(&flowing, &device, None).unwrap());
+        assert!(page.contains("book-inner"));
+        assert!(!page.contains("height:100%"));
     }
 
     #[test]

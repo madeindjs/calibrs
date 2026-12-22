@@ -24,12 +24,41 @@ pub fn import_files(
             reason: "library folder not reachable".into(),
         });
     }
+    let started = std::time::Instant::now();
+    tracing::info!(
+        "importing {} file(s) into “{}” ({})",
+        files.len(),
+        library.name,
+        library.root_path.display()
+    );
+    let library_id = library.id;
     let mut failed = Vec::new();
     let mut imported = Vec::new();
-    for file in files {
+    for (done, file) in files.iter().enumerate() {
+        on_event(ScanEvent::Copying {
+            library_id,
+            done,
+            total: files.len(),
+            name: file
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+        });
+        let copy_started = std::time::Instant::now();
         match copy_into(&library.root_path, file) {
-            Ok(dest) => imported.push(dest),
-            Err(e) => failed.push((file.clone(), e.to_string())),
+            Ok(dest) => {
+                tracing::info!(
+                    "imported {} as {} in {:.1?}",
+                    file.display(),
+                    dest.display(),
+                    copy_started.elapsed()
+                );
+                imported.push(dest);
+            }
+            Err(e) => {
+                tracing::warn!("importing {}: {e}", file.display());
+                failed.push((file.clone(), e.to_string()));
+            }
         }
     }
     let mut summary = scan::scan_library(db, library, covers_dir, |e| {
@@ -42,12 +71,29 @@ pub fn import_files(
             scope: Scope::Library(library.id),
             ..Default::default()
         })?;
-        for book in books.iter().filter(|b| imported.contains(&b.path)) {
+        let to_move: Vec<_> = books
+            .iter()
+            .filter(|b| imported.contains(&b.path))
+            .collect();
+        for (done, book) in to_move.iter().enumerate() {
+            on_event(ScanEvent::Organizing {
+                library_id,
+                done,
+                total: to_move.len(),
+            });
             if let Err(e) = organize::move_book(db, book.id) {
+                tracing::warn!("organizing {}: {e}", book.path.display());
                 failed.push((book.path.clone(), e.to_string()));
             }
         }
     }
+    tracing::info!(
+        "imported {} of {} file(s) into “{}” in {:.1?}",
+        imported.len(),
+        files.len(),
+        library.name,
+        started.elapsed()
+    );
     summary.failed.extend(failed);
     on_event(ScanEvent::Finished(summary.clone()));
     Ok(summary)
@@ -66,8 +112,9 @@ fn copy_into(root: &Path, file: &Path) -> Result<PathBuf> {
     }
     let name = file
         .file_name()
+        .map(|n| organize::native_path(Path::new(n)))
         .ok_or_else(|| Error::Unsupported(file.to_path_buf()))?;
-    let dest = free_path(&root.join(name));
+    let dest = free_path(&root.join(&name));
     // The hidden partial copy is ignored by scans until it is renamed.
     let partial = root.join(format!(".{}.part", name.to_string_lossy()));
     let copied = organize::copy_file(file, &partial).and_then(|()| {
@@ -77,7 +124,12 @@ fn copy_into(root: &Path, file: &Path) -> Result<PathBuf> {
                 "a file appeared at the destination",
             ));
         }
-        std::fs::rename(&partial, &dest)
+        std::fs::rename(&partial, &dest).map_err(|e| {
+            std::io::Error::new(
+                e.kind(),
+                format!("renaming {} to {}: {e}", partial.display(), dest.display()),
+            )
+        })
     });
     if let Err(e) = copied {
         let _ = std::fs::remove_file(&partial);

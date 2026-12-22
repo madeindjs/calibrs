@@ -33,7 +33,12 @@ pub fn view(app: &App) -> Element<'_, Message> {
         Ok(_) => main_content(app),
     };
 
-    let body = column![toolbar::view(app), transition(app, content)].height(Length::Fill);
+    let body = column![
+        toolbar::view(app),
+        container(transition(app, content)).height(Length::Fill),
+        activity_bar(app),
+    ]
+    .height(Length::Fill);
     let body: Element<'_, Message> = match &app.send_dialog {
         Some(dialog) => send_dialog::overlay(dialog, body.into()),
         None if matches!(app.route, Route::Table(_)) => table::fill_overlay(app, body.into()),
@@ -61,10 +66,106 @@ pub fn view(app: &App) -> Element<'_, Message> {
             )
             .align_bottom(Length::Fill)
             .align_right(Length::Fill)
-            .padding(16),
+            .padding(Padding {
+                bottom: 16.0 + activity_bar_height(app),
+                ..Padding::new(16.0)
+            }),
         ]
         .into(),
         None => body,
+    }
+}
+
+/// One background job shown in the activity bar.
+struct Activity {
+    label: String,
+    /// `None` while the amount of work is not known yet.
+    fraction: Option<f32>,
+}
+
+/// What runs in the background (scans, imports, saves), each with a progress
+/// line, at the bottom of the window. Empty when nothing runs.
+fn activity_bar(app: &App) -> Element<'_, Message> {
+    let jobs = activities(app);
+    if jobs.is_empty() {
+        return Space::new().height(0).into();
+    }
+    let lines = jobs.into_iter().map(|job| {
+        let share = job.fraction.unwrap_or(0.0).clamp(0.0, 1.0);
+        let filled = (share * 1000.0).round() as u16;
+        let mut bar = row![].height(3);
+        if filled > 0 {
+            bar = bar.push(
+                container(Space::new())
+                    .width(Length::FillPortion(filled))
+                    .height(3)
+                    .style(theme::progress_fill),
+            );
+        }
+        if filled < 1000 {
+            bar = bar.push(
+                container(Space::new())
+                    .width(Length::FillPortion(1000 - filled))
+                    .height(3)
+                    .style(theme::progress_track),
+            );
+        }
+        let percent = job
+            .fraction
+            .map(|f| format!("{:.0}%", f.clamp(0.0, 1.0) * 100.0))
+            .unwrap_or_default();
+        column![
+            row![
+                text(job.label).size(12),
+                Space::new().width(Length::Fill),
+                text(percent).size(12).color(theme::MUTED),
+            ]
+            .spacing(12),
+            bar,
+        ]
+        .spacing(4)
+        .into()
+    });
+    container(column(lines).spacing(8))
+        .width(Length::Fill)
+        .padding([8, 16])
+        .style(theme::activity_bar)
+        .into()
+}
+
+/// Background jobs to show; none in the reader, whose native webview would
+/// cover the bar.
+fn activities(app: &App) -> Vec<Activity> {
+    if matches!(app.route, Route::Reader(_)) {
+        return Vec::new();
+    }
+    let mut jobs: Vec<Activity> = app
+        .libraries
+        .iter()
+        .filter_map(|lib| {
+            let p = app.scanning.get(&lib.id)?;
+            Some(Activity {
+                label: format!("{} — {}", lib.name, p.label()),
+                fraction: p.fraction(),
+            })
+        })
+        .collect();
+    if let Some((done, total)) = app.saving {
+        jobs.push(Activity {
+            label: format!("Saving metadata {done}/{total}"),
+            fraction: (total > 0).then(|| done as f32 / total as f32),
+        });
+    }
+    jobs
+}
+
+/// Height of one line of the activity bar, to keep the status toast above it.
+const ACTIVITY_LINE: f32 = 30.0;
+
+fn activity_bar_height(app: &App) -> f32 {
+    match activities(app).len() {
+        0 => 0.0,
+        n => 16.0 + n as f32 * ACTIVITY_LINE,
     }
 }
 

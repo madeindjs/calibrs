@@ -23,6 +23,19 @@ pub enum ScanEvent {
         done: usize,
         total: usize,
     },
+    /// Importing: file `done + 1` of `total`, `name`, is being copied in.
+    Copying {
+        library_id: i64,
+        done: usize,
+        total: usize,
+        name: String,
+    },
+    /// Importing: the imported books are being moved where the format says.
+    Organizing {
+        library_id: i64,
+        done: usize,
+        total: usize,
+    },
     Finished(ScanSummary),
 }
 
@@ -124,15 +137,14 @@ type Processed = (NewBook, Option<String>);
 /// from the file name) and the error is returned alongside. `None` when the
 /// file is gone: on SMB, a file deleted while open elsewhere stays listed but
 /// cannot be opened until that handle is closed, so it is not a book.
-fn process(
-    library: &Library,
-    covers_dir: &Path,
-    f: &FoundFile,
-) -> Option<Processed> {
+fn process(library: &Library, covers_dir: &Path, f: &FoundFile) -> Option<Processed> {
     let (extracted, error) = match metadata::extract(&f.path) {
         Ok(ex) => (ex, None),
         Err(crate::Error::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
-            tracing::warn!("{} is listed but cannot be opened, skipped", f.path.display());
+            tracing::warn!(
+                "{} is listed but cannot be opened, skipped",
+                f.path.display()
+            );
             return None;
         }
         Err(e) => (metadata::Extracted::default(), Some(e.to_string())),
@@ -183,6 +195,12 @@ pub fn scan_library(
         return Ok(summary);
     }
 
+    let started = std::time::Instant::now();
+    tracing::info!(
+        "scanning library “{}” ({})",
+        library.name,
+        library.root_path.display()
+    );
     let known = db.file_states(library_id)?;
     let found = walk(&library.root_path);
     let changed: Vec<&FoundFile> = found
@@ -191,11 +209,18 @@ pub fn scan_library(
         .collect();
 
     let total = changed.len();
+    tracing::info!(
+        "“{}”: {} files listed in {:.1?}, {total} new or changed to read",
+        library.name,
+        found.len(),
+        started.elapsed()
+    );
     on_event(ScanEvent::Started { library_id, total });
     let done = AtomicUsize::new(0);
     let processed: Vec<(&Path, Option<Processed>)> = changed
         .par_iter()
         .map(|f| {
+            tracing::debug!("reading {}", f.path.display());
             let r = process(library, covers_dir, f);
             let done = done.fetch_add(1, Ordering::Relaxed) + 1;
             on_event(ScanEvent::Progress {
@@ -241,6 +266,15 @@ pub fn scan_library(
         db.mark_scanned(library_id)
     })?;
 
+    tracing::info!(
+        "scanned “{}” in {:.1?}: {} added, {} updated, {} removed, {} unreadable",
+        library.name,
+        started.elapsed(),
+        summary.added,
+        summary.updated,
+        summary.removed,
+        summary.failed.len()
+    );
     on_event(ScanEvent::Finished(summary.clone()));
     Ok(summary)
 }

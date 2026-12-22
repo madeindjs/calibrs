@@ -540,10 +540,44 @@ impl NewLibrary {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default)]
+/// What a library scan (or import) is busy with.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub enum ScanPhase {
+    /// Walking the folder: the number of files to read is not known yet.
+    #[default]
+    Listing,
+    /// Copying an imported file (its name) into the library folder.
+    Copying(String),
+    /// Reading new and changed files.
+    Reading,
+    /// Moving imported books where the library's format says.
+    Organizing,
+}
+
+#[derive(Debug, Clone, Default)]
 pub struct ScanProgress {
+    pub phase: ScanPhase,
     pub done: usize,
     pub total: usize,
+}
+
+impl ScanProgress {
+    /// Share done, when it is known.
+    pub fn fraction(&self) -> Option<f32> {
+        (self.phase != ScanPhase::Listing && self.total > 0)
+            .then(|| self.done as f32 / self.total as f32)
+    }
+
+    /// "Importing 1/3: book.epub", "Reading 12/40", …
+    pub fn label(&self) -> String {
+        let (done, total) = (self.done, self.total);
+        match &self.phase {
+            ScanPhase::Listing => "Listing files…".into(),
+            ScanPhase::Copying(name) => format!("Importing {}/{total}: {name}", done + 1),
+            ScanPhase::Reading => format!("Reading files {done}/{total}"),
+            ScanPhase::Organizing => format!("Organizing {}/{total}", done + 1),
+        }
+    }
 }
 
 pub struct App {
@@ -1376,6 +1410,12 @@ impl App {
             }
         });
         Task::run(stream, move |e| Message::Scan(library_id, e))
+    }
+
+    fn set_scan_progress(&mut self, id: Id, phase: ScanPhase, done: usize, total: usize) {
+        self.scanning
+            .insert(id, ScanProgress { phase, done, total });
+        self.refresh_libraries_screen();
     }
 
     fn scan_finished(&mut self, library_id: Id, summary: Option<ScanSummary>) -> Task<Message> {
@@ -2276,12 +2316,18 @@ impl App {
             }
             Message::Scan(id, event) => match event {
                 Ok(ScanEvent::Started { total, .. }) => {
-                    self.scanning.insert(id, ScanProgress { done: 0, total });
-                    self.refresh_libraries_screen();
+                    self.set_scan_progress(id, ScanPhase::Reading, 0, total);
                 }
                 Ok(ScanEvent::Progress { done, total, .. }) => {
-                    self.scanning.insert(id, ScanProgress { done, total });
-                    self.refresh_libraries_screen();
+                    self.set_scan_progress(id, ScanPhase::Reading, done, total);
+                }
+                Ok(ScanEvent::Copying {
+                    done, total, name, ..
+                }) => {
+                    self.set_scan_progress(id, ScanPhase::Copying(name), done, total);
+                }
+                Ok(ScanEvent::Organizing { done, total, .. }) => {
+                    self.set_scan_progress(id, ScanPhase::Organizing, done, total);
                 }
                 Ok(ScanEvent::Finished(summary)) => return self.scan_finished(id, Some(summary)),
                 Err(e) => {
@@ -2652,7 +2698,12 @@ pub fn series_card(
 /// Scan progress, a missing folder, or the type of the library.
 pub fn library_status(lib: &Library, scanning: Option<&ScanProgress>) -> String {
     match (scanning, lib.root_path.is_dir()) {
-        (Some(p), _) => format!("scanning {}/{}", p.done, p.total),
+        (Some(p), _) => match p.phase {
+            ScanPhase::Listing => "scanning…".into(),
+            ScanPhase::Copying(_) => format!("importing {}/{}", p.done + 1, p.total),
+            ScanPhase::Reading => format!("scanning {}/{}", p.done, p.total),
+            ScanPhase::Organizing => "organizing…".into(),
+        },
         (None, false) => "folder not found".into(),
         (None, true) => lib.kind.label().to_owned(),
     }

@@ -199,18 +199,57 @@ pub fn render(format: &str, book: &Book) -> PathBuf {
     parts.iter().collect()
 }
 
+/// `path` with its names in the form this system expects for the names we
+/// make up (from metadata, or from a file name coming from elsewhere).
+///
+/// On macOS that is NFD, the form the Mac's SMB client lists names in: on an
+/// SMB share, a file created under an NFC name ("é" as one character) is
+/// stored as NFD, later lookups of the NFC name fail with ENOENT and renames
+/// with EDEVERR ("Device error"). Elsewhere names are left as they are.
+pub(crate) fn native_path(path: &Path) -> PathBuf {
+    if !cfg!(target_vendor = "apple") {
+        return path.to_path_buf();
+    }
+    use unicode_normalization::UnicodeNormalization;
+    path.components()
+        .map(|c| match c.as_os_str().to_str() {
+            Some(s) => std::ffi::OsString::from(s.nfd().collect::<String>()),
+            None => c.as_os_str().to_os_string(),
+        })
+        .collect()
+}
+
 fn same_file(a: &Path, b: &Path) -> bool {
     matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
 }
 
 /// Copy the contents of `from` to a new file `to`. Unlike `std::fs::copy`,
 /// permissions are not copied: network mounts such as GVFS refuse to set them
-/// on an open file (EOPNOTSUPP).
+/// on an open file (EOPNOTSUPP). Flushed with [`crate::sync::sync_file`]: a
+/// plain `sync_all` fails on SMB shares mounted by macOS (ENOTSUP).
+///
+/// Errors say which step failed and on which file ("flushing … to storage: …").
 pub(crate) fn copy_file(from: &Path, to: &Path) -> std::io::Result<()> {
-    let mut src = std::fs::File::open(from)?;
-    let mut dst = std::fs::File::create(to)?;
-    std::io::copy(&mut src, &mut dst)?;
-    dst.sync_all()
+    let step = |what: &str, path: &Path| {
+        let what = format!("{what} {}", path.display());
+        move |e: std::io::Error| std::io::Error::new(e.kind(), format!("{what}: {e}"))
+    };
+    let started = std::time::Instant::now();
+    let file = std::fs::File::open(from).map_err(step("opening", from))?;
+    // Large reads and writes: each one is a round trip on a network mount.
+    let mut src = std::io::BufReader::with_capacity(crate::metadata::IO_BUFFER, file);
+    let mut dst = std::fs::File::create(to).map_err(step("creating", to))?;
+    let bytes = std::io::copy(&mut src, &mut dst).map_err(step("copying to", to))?;
+    let copied = started.elapsed();
+    crate::sync::sync_file(&dst).map_err(step("flushing to storage", to))?;
+    tracing::debug!(
+        "copied {} ({:.1} MB) to {}: write {copied:.1?}, flush {:.1?}",
+        from.display(),
+        bytes as f64 / 1e6,
+        to.display(),
+        started.elapsed() - copied
+    );
+    Ok(())
 }
 
 /// Move `from` to `to`. Only a move across devices falls back to copy then
@@ -253,7 +292,7 @@ pub fn move_book(db: &Db, id: Id) -> Result<bool> {
     let Some(format) = lib.organize_format.as_deref() else {
         return Ok(false);
     };
-    let target = lib.root_path.join(render(format, &book));
+    let target = lib.root_path.join(native_path(&render(format, &book)));
     if target == book.path {
         return Ok(false);
     }
@@ -273,6 +312,11 @@ pub fn move_book(db: &Db, id: Id) -> Result<bool> {
         std::fs::create_dir_all(parent)?;
     }
     move_file(&book.path, &target)?;
+    tracing::info!(
+        "moved book {id}: {} -> {}",
+        book.path.display(),
+        target.display()
+    );
     let updated = crate::edit::file_state(&target)
         .and_then(|(mtime, size)| db.set_book_file(id, &target, book.format, mtime, size));
     if let Err(e) = updated {
@@ -366,6 +410,19 @@ mod tests {
             render(BOOK_PRESETS[1].format, &b),
             PathBuf::from("Frank Herbert/Dune.epub")
         );
+    }
+
+    #[test]
+    fn native_names() {
+        let path = Path::new("Brume/La Forêt.epub");
+        let native = native_path(path);
+        if cfg!(target_vendor = "apple") {
+            assert_eq!(native, PathBuf::from("Brume/La Fore\u{302}t.epub"));
+        } else {
+            assert_eq!(native, path);
+        }
+        let abs = Path::new("/lib/x.epub");
+        assert_eq!(native_path(abs), abs);
     }
 
     #[test]

@@ -156,6 +156,15 @@ pub fn progress_fill(_: &Theme) -> container::Style {
     }
 }
 
+/// Strip at the bottom of the window showing background jobs.
+pub fn activity_bar(_: &Theme) -> container::Style {
+    container::Style {
+        background: Some(SURFACE.into()),
+        text_color: Some(TEXT),
+        ..Default::default()
+    }
+}
+
 pub fn status_bar(_: &Theme) -> container::Style {
     container::Style {
         background: Some(SURFACE.into()),

@@ -3,6 +3,7 @@
 
 use crate::app::{EditField, EditForm};
 use calibrs_core::model::{Book, BookEdit, Id};
+use iced::widget::Id as WidgetId;
 use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -290,6 +291,46 @@ impl TableState {
         self.drafts.clear();
     }
 
+    /// The shown columns whose cells can be edited (and so focused).
+    pub fn editable_columns(&self) -> Vec<Column> {
+        self.visible
+            .iter()
+            .copied()
+            .filter(|c| c.field().is_some())
+            .collect()
+    }
+
+    /// The cell (row index and column) owning the widget `id`, looking at the
+    /// rows from `first` to `last` (exclusive) only.
+    pub fn locate(&self, id: &WidgetId, first: usize, last: usize) -> Option<(usize, Column)> {
+        let columns = self.editable_columns();
+        let last = last.min(self.books.len());
+        (first..last).find_map(|row| {
+            let book = self.books[row].id;
+            columns
+                .iter()
+                .copied()
+                .find(|&c| cell_id(book, c) == *id)
+                .map(|c| (row, c))
+        })
+    }
+
+    /// The cell reached from `(row, column)` by an arrow or tab key, `None`
+    /// at the edges of the table.
+    pub fn neighbour(&self, (row, column): (usize, Column), step: Step) -> Option<(usize, Column)> {
+        let columns = self.editable_columns();
+        let at = columns.iter().position(|&c| c == column)?;
+        let rows = self.books.len();
+        match step {
+            Step::Up => row.checked_sub(1).map(|r| (r, column)),
+            Step::Down => (row + 1 < rows).then(|| (row + 1, column)),
+            Step::Next if at + 1 < columns.len() => Some((row, columns[at + 1])),
+            Step::Next => (row + 1 < rows).then(|| (row + 1, columns[0])),
+            Step::Previous if at > 0 => Some((row, columns[at - 1])),
+            Step::Previous => row.checked_sub(1).map(|r| (r, columns[columns.len() - 1])),
+        }
+    }
+
     /// The edits to save, in table order. Fails on the first invalid row.
     pub fn pending_edits(&self) -> Result<Vec<(Id, BookEdit)>, String> {
         self.books
@@ -313,8 +354,38 @@ pub fn file_name(b: &Book) -> String {
         .unwrap_or_default()
 }
 
+/// Key moving the focus from a cell to another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    Up,
+    Down,
+    /// The cell on the right, or the first one of the next row.
+    Next,
+    /// The cell on the left, or the last one of the previous row.
+    Previous,
+}
+
+/// Widget id of the input of a cell, to focus it.
+pub fn cell_id(book: Id, column: Column) -> WidgetId {
+    WidgetId::from(format!("table-cell-{book}-{}", column.key()))
+}
+
 pub const ROW_HEIGHT: f32 = 42.0;
 const BUFFER_ROWS: usize = 4;
+
+/// The scroll offset that brings `row` into a viewport of `height` scrolled at
+/// `scroll_y`, `None` when it is already fully visible.
+pub fn scroll_to_row(row: usize, scroll_y: f32, height: f32) -> Option<f32> {
+    let top = row as f32 * ROW_HEIGHT;
+    let bottom = top + ROW_HEIGHT;
+    if top < scroll_y {
+        Some(top)
+    } else if bottom > scroll_y + height {
+        Some((bottom - height).max(0.0))
+    } else {
+        None
+    }
+}
 
 #[derive(Debug, PartialEq)]
 pub struct Window {
@@ -502,6 +573,53 @@ mod tests {
         assert_eq!(edits[0].1.authors, ["New A", "New B"]);
         t.edit(2, EditField::Title, "  ".into());
         assert!(t.pending_edits().unwrap_err().contains("2.epub"));
+    }
+
+    #[test]
+    fn keys_move_between_cells() {
+        let mut t = state();
+        t.visible = vec![Column::File, Column::Title, Column::Authors];
+        let title = |row| (row, Column::Title);
+        assert_eq!(t.neighbour(title(1), Step::Up), Some(title(0)));
+        assert_eq!(t.neighbour(title(0), Step::Up), None);
+        assert_eq!(t.neighbour(title(2), Step::Down), None);
+        assert_eq!(
+            t.neighbour(title(0), Step::Next),
+            Some((0, Column::Authors))
+        );
+        assert_eq!(
+            t.neighbour((0, Column::Authors), Step::Next),
+            Some(title(1))
+        );
+        assert_eq!(t.neighbour((2, Column::Authors), Step::Next), None);
+        assert_eq!(
+            t.neighbour(title(1), Step::Previous),
+            Some((0, Column::Authors))
+        );
+        assert_eq!(t.neighbour(title(0), Step::Previous), None);
+        // the file name is not a cell
+        assert_eq!(t.neighbour((0, Column::File), Step::Down), None);
+    }
+
+    #[test]
+    fn a_focused_cell_is_found_from_its_widget_id() {
+        let t = state();
+        let id = cell_id(2, Column::Authors);
+        assert_eq!(t.locate(&id, 0, 3), Some((1, Column::Authors)));
+        assert_eq!(t.locate(&id, 2, 3), None, "outside of the rows built");
+        assert_eq!(t.locate(&WidgetId::from("search"), 0, 3), None);
+    }
+
+    #[test]
+    fn scrolling_reveals_the_focused_row() {
+        let h = 10.0 * ROW_HEIGHT;
+        assert_eq!(scroll_to_row(3, 0.0, h), None);
+        assert_eq!(scroll_to_row(9, 0.0, h), None);
+        assert_eq!(scroll_to_row(10, 0.0, h), Some(ROW_HEIGHT));
+        assert_eq!(
+            scroll_to_row(4, 5.0 * ROW_HEIGHT, h),
+            Some(4.0 * ROW_HEIGHT)
+        );
     }
 
     #[test]

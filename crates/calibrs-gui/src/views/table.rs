@@ -3,19 +3,81 @@
 //! files. Only the visible rows are built.
 
 use crate::app::{App, Message};
-use crate::table::{Column, ROW_HEIGHT, file_name, window};
+use crate::table::{Column, ROW_HEIGHT, cell_id, file_name, window};
 use crate::theme;
-use calibrs_core::model::Format;
+use calibrs_core::model::{Format, Id};
+use iced::advanced::widget::operation::{Focusable, Outcome, Scrollable};
+use iced::advanced::widget::{Id as WidgetId, Operation};
 use iced::widget::{
-    Space, button, checkbox, column, container, mouse_area, opaque, responsive, row, scrollable,
-    stack, text, text_input,
+    Space, button, checkbox, column, container, keyed, mouse_area, opaque, responsive, row,
+    scrollable, stack, text, text_input,
 };
-use iced::{Alignment, Element, Length};
+use iced::{Alignment, Element, Length, Rectangle, Vector};
 use iced_aw::{ContextMenu, DropDown};
 
 pub const TABLE_ID: &str = "metadata-table";
 pub const FILL_INPUT_ID: &str = "table-fill-input";
 const INDEX_W: f32 = 64.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum RowKey {
+    Top,
+    Book(Id),
+    Bottom,
+}
+
+/// What the keyboard navigation needs to know of the screen.
+#[derive(Debug, Clone)]
+pub struct Probe {
+    /// The focused widget that has an id.
+    pub focused: Option<WidgetId>,
+    /// Height of the visible part of the table and how far it is scrolled.
+    pub viewport: Option<(f32, f32)>,
+}
+
+/// Operation reading the focused widget and the viewport of the table.
+pub fn probe() -> impl Operation<Probe> {
+    struct Reader(Probe);
+
+    impl Operation<Probe> for Reader {
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<Probe>)) {
+            operate(self);
+        }
+
+        fn focusable(
+            &mut self,
+            id: Option<&WidgetId>,
+            _bounds: Rectangle,
+            state: &mut dyn Focusable,
+        ) {
+            if state.is_focused() && id.is_some() {
+                self.0.focused = id.cloned();
+            }
+        }
+
+        fn scrollable(
+            &mut self,
+            id: Option<&WidgetId>,
+            bounds: Rectangle,
+            _content_bounds: Rectangle,
+            translation: Vector,
+            _state: &mut dyn Scrollable,
+        ) {
+            if id == Some(&WidgetId::from(TABLE_ID)) {
+                self.0.viewport = Some((bounds.height, translation.y));
+            }
+        }
+
+        fn finish(&self) -> Outcome<Probe> {
+            Outcome::Some(self.0.clone())
+        }
+    }
+
+    Reader(Probe {
+        focused: None,
+        viewport: None,
+    })
+}
 
 fn width(column: Column) -> Length {
     match column {
@@ -202,7 +264,9 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let body = responsive(move |size| {
         let t = &app.table;
         let w = window(size.height, app.scroll_y, t.books.len());
-        let mut rows = column![Space::new().height(w.top_space)];
+        // Keyed by book, so that the focus follows a row when the window of
+        // built rows moves while scrolling.
+        let mut rows = keyed::Column::new().push(RowKey::Top, Space::new().height(w.top_space));
         for book in &t.books[w.first..w.last] {
             let id = book.id;
             let form = t.form(book);
@@ -210,6 +274,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
             for &column in &t.visible {
                 let cell: Element<'_, Message> = match column.field() {
                     Some(field) => text_input(column.label(), form.field(field))
+                        .id(cell_id(id, column))
                         .on_input(move |s| Message::TableEdit(id, field, s))
                         .padding([6, 8])
                         .size(13)
@@ -224,6 +289,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
                 line = line.push(cell);
             }
             rows = rows.push(
+                RowKey::Book(id),
                 container(line)
                     .height(ROW_HEIGHT)
                     .padding([0, 20])
@@ -235,7 +301,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
                     }),
             );
         }
-        rows = rows.push(Space::new().height(w.bottom_space));
+        rows = rows.push(RowKey::Bottom, Space::new().height(w.bottom_space));
         scrollable(rows)
             .id(TABLE_ID)
             .on_scroll(Message::Scrolled)

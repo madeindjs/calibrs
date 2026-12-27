@@ -187,6 +187,10 @@ pub enum Message {
     CoverSet(Result<(), String>),
 
     TableEdit(Id, EditField, String),
+    /// A key pressed while the table is shown; arrows and tab move the focus.
+    TableKey(keyboard::Event),
+    /// Move the focus of the table, knowing what has the focus now.
+    TableMove(crate::table::Step, views::table::Probe),
     TableSort(crate::table::Column),
     TableToggleColumn(crate::table::Column),
     TableColumnsMenu(bool),
@@ -2064,6 +2068,49 @@ impl App {
             }
 
             Message::TableEdit(id, field, value) => self.table.edit(id, field, value),
+            Message::TableKey(event) => {
+                use crate::table::Step;
+                use keyboard::key::Named;
+                if let keyboard::Event::KeyPressed { key, modifiers, .. } = event
+                    && self.table.fill.is_none()
+                    && !(modifiers.command() || modifiers.alt() || modifiers.control())
+                {
+                    let step = match key {
+                        keyboard::Key::Named(Named::ArrowUp) => Step::Up,
+                        keyboard::Key::Named(Named::ArrowDown) => Step::Down,
+                        keyboard::Key::Named(Named::Tab) if modifiers.shift() => Step::Previous,
+                        keyboard::Key::Named(Named::Tab) => Step::Next,
+                        _ => return Task::none(),
+                    };
+                    return iced::advanced::widget::operate(views::table::probe())
+                        .map(move |probe| Message::TableMove(step, probe));
+                }
+            }
+            Message::TableMove(step, probe) => {
+                let (Some(focused), Some((height, scroll_y))) = (probe.focused, probe.viewport)
+                else {
+                    return Task::none();
+                };
+                let t = &self.table;
+                let built = crate::table::window(height, scroll_y, t.books.len());
+                let Some(from) = t.locate(&focused, built.first, built.last) else {
+                    return Task::none();
+                };
+                let Some((row, column)) = t.neighbour(from, step) else {
+                    return Task::none();
+                };
+                let target = crate::table::cell_id(t.books[row].id, column);
+                let mut tasks = Vec::new();
+                if let Some(y) = crate::table::scroll_to_row(row, scroll_y, height) {
+                    tasks.push(operation::scroll_to(
+                        views::table::TABLE_ID,
+                        AbsoluteOffset { x: 0.0, y },
+                    ));
+                }
+                tasks.push(operation::focus(target.clone()));
+                tasks.push(operation::select_all(target));
+                return Task::batch(tasks);
+            }
             Message::TableSort(column) => self.table.sort_by(column),
             Message::TableColumnsMenu(open) => self.table.columns_open = open,
             Message::TableToggleColumn(column) => {
@@ -2511,6 +2558,10 @@ impl App {
             }
             // Keys pressed while the focus is outside the webview.
             subscriptions.push(keyboard::listen().map(Message::ReaderKey));
+        }
+        if matches!(self.route, Route::Table(_)) {
+            // Keys the focused cell leaves alone: up, down and tab.
+            subscriptions.push(keyboard::listen().map(Message::TableKey));
         }
         if self.config.watch && !self.libraries.is_empty() {
             let roots: Vec<(Id, PathBuf)> = self

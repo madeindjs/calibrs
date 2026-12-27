@@ -3,7 +3,7 @@
 //! files. Only the visible rows are built.
 
 use crate::app::{App, Message};
-use crate::table::{Column, ROW_HEIGHT, cell_id, file_name, window};
+use crate::table::{Column, FillMode, FillPreview, ROW_HEIGHT, cell_id, file_name, window};
 use crate::theme;
 use calibrs_core::model::{Format, Id};
 use iced::advanced::widget::operation::{Focusable, Outcome, Scrollable};
@@ -16,7 +16,11 @@ use iced::{Alignment, Element, Length, Rectangle, Vector};
 use iced_aw::{ContextMenu, DropDown};
 
 pub const TABLE_ID: &str = "metadata-table";
+/// The first input of the "Update for all" dialog: the value, or the text to find.
 pub const FILL_INPUT_ID: &str = "table-fill-input";
+const FILL_REPLACE_ID: &str = "table-fill-replace";
+/// Rows shown as examples of a find and replace.
+const FILL_EXAMPLES: usize = 5;
 const INDEX_W: f32 = 64.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -144,10 +148,70 @@ fn header_menu<'a>(column: Column) -> Element<'a, Message> {
 /// Draw the "Update for all" dialog over `content`; clicking outside of it
 /// cancels.
 pub fn fill_overlay<'a>(app: &'a App, content: Element<'a, Message>) -> Element<'a, Message> {
-    let Some((column, value)) = &app.table.fill else {
+    let Some(fill) = &app.table.fill else {
         return content;
     };
     let count = app.table.books.len();
+    let plural = |n: usize| if n == 1 { "" } else { "s" };
+    let mode = |label, m: FillMode| {
+        button(text(label).size(13))
+            .on_press(Message::TableFillMode(m))
+            .padding([6, 12])
+            .style(theme::nav(fill.mode == m))
+    };
+    let modes = row![
+        mode("Same value", FillMode::Set),
+        mode("Find and replace", FillMode::Replace),
+    ]
+    .spacing(4);
+    let input = |placeholder, value, id, on_input: fn(String) -> Message| {
+        text_input(placeholder, value)
+            .id(id)
+            .on_input(on_input)
+            .on_submit(Message::TableFillApply)
+            .padding(8)
+            .style(theme::input)
+    };
+    let preview = app.table.fill_preview(FILL_EXAMPLES);
+    let changed = preview.as_ref().map_or(0, |p| p.changed);
+    let (hint, body): (String, Element<'a, Message>) = match fill.mode {
+        FillMode::Set => (
+            format!(
+                "The value is set on the {count} row{} of the table. Nothing is written \
+                 until you save.",
+                plural(count)
+            ),
+            input(
+                fill.column.label(),
+                &fill.value,
+                FILL_INPUT_ID,
+                Message::TableFillInput,
+            )
+            .into(),
+        ),
+        FillMode::Replace => {
+            let mut body = column![
+                input("Find", &fill.find, FILL_INPUT_ID, Message::TableFillFind),
+                input(
+                    "Replace with",
+                    &fill.replace,
+                    FILL_REPLACE_ID,
+                    Message::TableFillReplace,
+                ),
+            ]
+            .spacing(8);
+            if !fill.find.is_empty() {
+                body = body.push(fill_examples(preview.as_ref(), count));
+            }
+            (
+                "Every occurrence is replaced, matching case. Nothing is written until \
+                 you save."
+                    .into(),
+                body.into(),
+            )
+        }
+    };
+    let can_apply = fill.mode == FillMode::Set || changed > 0;
     let shade = mouse_area(
         container(Space::new())
             .width(Length::Fill)
@@ -157,32 +221,29 @@ pub fn fill_overlay<'a>(app: &'a App, content: Element<'a, Message>) -> Element<
     .on_press(Message::TableFillCancel);
     let panel = column![
         column![
-            text(format!("Update {} for all", column.label().to_lowercase())).size(20),
             text(format!(
-                "The value is set on the {count} row{} of the table. Nothing is written \
-                 until you save.",
-                if count == 1 { "" } else { "s" }
+                "Update {} for all",
+                fill.column.label().to_lowercase()
             ))
-            .size(12)
-            .color(theme::MUTED),
+            .size(20),
+            text(hint).size(12).color(theme::MUTED),
         ]
         .spacing(4),
-        text_input(column.label(), value)
-            .id(FILL_INPUT_ID)
-            .on_input(Message::TableFillInput)
-            .on_submit(Message::TableFillApply)
-            .padding(8)
-            .style(theme::input),
+        modes,
+        body,
         row![
             Space::new().width(Length::Fill),
             button(text("Cancel"))
                 .on_press(Message::TableFillCancel)
                 .padding([8, 16])
                 .style(theme::secondary),
-            button(text("Apply"))
-                .on_press(Message::TableFillApply)
-                .padding([8, 22])
-                .style(theme::primary),
+            button(text(match fill.mode {
+                FillMode::Set => "Apply".to_owned(),
+                FillMode::Replace => format!("Replace in {changed} row{}", plural(changed)),
+            }))
+            .on_press_maybe(can_apply.then_some(Message::TableFillApply))
+            .padding([8, 22])
+            .style(theme::primary),
         ]
         .spacing(10),
     ]
@@ -197,6 +258,56 @@ pub fn fill_overlay<'a>(app: &'a App, content: Element<'a, Message>) -> Element<
         .center(Length::Fill),
     ]
     .into()
+}
+
+/// The rows a find and replace would change, as "before → after" lines.
+fn fill_examples<'a>(preview: Option<&FillPreview>, count: usize) -> Element<'a, Message> {
+    let Some(preview) = preview.filter(|p| p.changed > 0) else {
+        return text("No match in the table")
+            .size(12)
+            .color(theme::MUTED)
+            .into();
+    };
+    let shown = |s: &str| {
+        if s.is_empty() {
+            "(empty)".to_owned()
+        } else {
+            s.to_owned()
+        }
+    };
+    let mut lines = column![
+        text(format!(
+            "{} of {count} rows change, for example:",
+            preview.changed
+        ))
+        .size(12)
+        .color(theme::MUTED)
+    ]
+    .spacing(6);
+    for (before, after) in &preview.examples {
+        lines = lines.push(
+            row![
+                text(shown(before))
+                    .size(12)
+                    .color(theme::MUTED)
+                    .width(Length::FillPortion(1)),
+                text("→").size(12).color(theme::MUTED),
+                text(shown(after)).size(12).width(Length::FillPortion(1)),
+            ]
+            .spacing(8),
+        );
+    }
+    if preview.changed > preview.examples.len() {
+        lines = lines.push(
+            text(format!(
+                "…and {} more",
+                preview.changed - preview.examples.len()
+            ))
+            .size(12)
+            .color(theme::MUTED),
+        );
+    }
+    container(lines).padding([4, 2]).into()
 }
 
 /// The "Columns (n)" button with its dropdown of checkboxes.

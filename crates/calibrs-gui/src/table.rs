@@ -91,8 +91,50 @@ pub struct TableState {
     pub books: Vec<Book>,
     /// Edited rows only; a row whose draft equals the stored values is removed.
     pub drafts: HashMap<Id, EditForm>,
-    /// The open "Update for all" dialog: the column and the value typed.
-    pub fill: Option<(Column, String)>,
+    /// The open "Update for all" dialog.
+    pub fill: Option<Fill>,
+}
+
+/// How the "Update for all" dialog changes the cells of a column.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FillMode {
+    /// Every cell gets the same value.
+    Set,
+    /// Every occurrence of a text is replaced in each cell.
+    Replace,
+}
+
+/// The state of the "Update for all" dialog.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Fill {
+    pub column: Column,
+    pub mode: FillMode,
+    /// The value of the `Set` mode.
+    pub value: String,
+    /// The text searched by the `Replace` mode (case-sensitive) and what
+    /// replaces it.
+    pub find: String,
+    pub replace: String,
+}
+
+impl Fill {
+    /// The new value of a cell, `None` when it is left alone.
+    pub fn apply(&self, current: &str) -> Option<String> {
+        match self.mode {
+            FillMode::Set => Some(self.value.clone()),
+            FillMode::Replace if self.find.is_empty() || !current.contains(&self.find) => None,
+            FillMode::Replace => Some(current.replace(&self.find, &self.replace)),
+        }
+    }
+}
+
+/// What applying the "Update for all" dialog would do.
+#[derive(Debug, PartialEq)]
+pub struct FillPreview {
+    /// Rows whose value would change.
+    pub changed: usize,
+    /// A few of them: the value before and after.
+    pub examples: Vec<(String, String)>,
 }
 
 impl Default for TableState {
@@ -271,19 +313,52 @@ impl TableState {
             .first()
             .map(|b| self.form(b).field(field).to_owned())
             .unwrap_or_default();
-        self.fill = Some((column, value));
+        self.fill = Some(Fill {
+            column,
+            mode: FillMode::Set,
+            value,
+            find: String::new(),
+            replace: String::new(),
+        });
     }
 
-    /// Set the value typed in the "Update for all" dialog on every row, as
-    /// pending edits.
+    /// The rows the "Update for all" dialog would change, with up to `limit`
+    /// examples.
+    pub fn fill_preview(&self, limit: usize) -> Option<FillPreview> {
+        let fill = self.fill.as_ref()?;
+        let field = fill.column.field()?;
+        let mut preview = FillPreview {
+            changed: 0,
+            examples: Vec::new(),
+        };
+        for book in &self.books {
+            let form = self.form(book);
+            let before = form.field(field);
+            if let Some(after) = fill.apply(before).filter(|a| a != before) {
+                preview.changed += 1;
+                if preview.examples.len() < limit {
+                    preview.examples.push((before.to_owned(), after));
+                }
+            }
+        }
+        Some(preview)
+    }
+
+    /// Apply the "Update for all" dialog to every row, as pending edits.
     pub fn apply_fill(&mut self) {
-        let Some((column, value)) = self.fill.take() else {
+        let Some(fill) = self.fill.take() else {
             return;
         };
-        let Some(field) = column.field() else { return };
-        let ids: Vec<Id> = self.books.iter().map(|b| b.id).collect();
-        for id in ids {
-            self.edit(id, field, value.clone());
+        let Some(field) = fill.column.field() else {
+            return;
+        };
+        let changes: Vec<(Id, String)> = self
+            .books
+            .iter()
+            .filter_map(|b| fill.apply(self.form(b).field(field)).map(|v| (b.id, v)))
+            .collect();
+        for (id, value) in changes {
+            self.edit(id, field, value);
         }
     }
 
@@ -544,8 +619,8 @@ mod tests {
         let mut t = state();
         t.edit(2, EditField::Series, "Draft".into());
         t.open_fill(Column::Series);
-        assert_eq!(t.fill, Some((Column::Series, String::new())));
-        t.fill.as_mut().unwrap().1 = "Saga".into();
+        assert_eq!(t.fill.as_ref().map(|f| f.value.as_str()), Some(""));
+        t.fill.as_mut().unwrap().value = "Saga".into();
         t.apply_fill();
         assert_eq!(t.fill, None);
         assert_eq!(t.dirty_count(), 3);
@@ -555,12 +630,57 @@ mod tests {
         // value stay clean
         t.discard();
         t.open_fill(Column::Authors);
-        assert_eq!(t.fill, Some((Column::Authors, "Old Author".into())));
+        assert_eq!(
+            t.fill.as_ref().map(|f| f.value.as_str()),
+            Some("Old Author")
+        );
         t.apply_fill();
         assert_eq!(t.dirty_count(), 0);
 
         t.open_fill(Column::File);
         assert_eq!(t.fill, None, "the file name is not editable");
+    }
+
+    #[test]
+    fn find_and_replace_changes_matching_cells_only() {
+        let mut t = TableState::default();
+        t.set_books(vec![
+            book(1, "Vol. 1 - Start"),
+            book(2, "Other"),
+            book(3, "Vol. 2 - Vol. end"),
+        ]);
+        t.edit(2, EditField::Title, "Vol. 9 draft".into());
+        t.open_fill(Column::Title);
+        let fill = t.fill.as_mut().unwrap();
+        fill.mode = FillMode::Replace;
+        assert_eq!(t.fill_preview(5).unwrap().changed, 0, "nothing to find");
+
+        let fill = t.fill.as_mut().unwrap();
+        fill.find = "Vol.".into();
+        fill.replace = "Volume".into();
+        let preview = t.fill_preview(2).unwrap();
+        assert_eq!(preview.changed, 3, "drafts are searched too");
+        assert_eq!(
+            preview.examples,
+            [
+                ("Vol. 1 - Start".to_owned(), "Volume 1 - Start".to_owned()),
+                ("Vol. 9 draft".to_owned(), "Volume 9 draft".to_owned()),
+            ]
+        );
+
+        t.fill.as_mut().unwrap().find = "vol.".into();
+        assert_eq!(t.fill_preview(5).unwrap().changed, 0, "case-sensitive");
+        t.fill.as_mut().unwrap().find = "Vol.".into();
+        t.apply_fill();
+        let titles: Vec<String> = t.books.iter().map(|b| t.form(b).title).collect();
+        assert_eq!(
+            titles,
+            [
+                "Volume 1 - Start",
+                "Volume 9 draft",
+                "Volume 2 - Volume end"
+            ]
+        );
     }
 
     #[test]

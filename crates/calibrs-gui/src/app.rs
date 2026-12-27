@@ -197,6 +197,9 @@ pub enum Message {
     /// Right click > "Update for all" on a column header.
     TableFillOpen(crate::table::Column),
     TableFillInput(String),
+    TableFillMode(crate::table::FillMode),
+    TableFillFind(String),
+    TableFillReplace(String),
     TableFillApply,
     TableFillCancel,
     TableDiscard,
@@ -2124,11 +2127,41 @@ impl App {
                 return operation::focus(id).chain(operation::select_all(id));
             }
             Message::TableFillInput(value) => {
-                if let Some((_, v)) = &mut self.table.fill {
-                    *v = value;
+                if let Some(fill) = &mut self.table.fill {
+                    fill.value = value;
                 }
             }
-            Message::TableFillApply => self.table.apply_fill(),
+            Message::TableFillMode(mode) => {
+                if let Some(fill) = &mut self.table.fill
+                    && fill.mode != mode
+                {
+                    fill.mode = mode;
+                    // The first input of the new mode is a new widget.
+                    let id = views::table::FILL_INPUT_ID;
+                    return operation::focus(id).chain(operation::select_all(id));
+                }
+            }
+            Message::TableFillFind(find) => {
+                if let Some(fill) = &mut self.table.fill {
+                    fill.find = find;
+                }
+            }
+            Message::TableFillReplace(replace) => {
+                if let Some(fill) = &mut self.table.fill {
+                    fill.replace = replace;
+                }
+            }
+            Message::TableFillApply => {
+                // Enter in a find and replace that matches nothing keeps the dialog open.
+                let replace = self
+                    .table
+                    .fill
+                    .as_ref()
+                    .is_some_and(|f| f.mode == crate::table::FillMode::Replace);
+                if !replace || self.table.fill_preview(0).is_some_and(|p| p.changed > 0) {
+                    self.table.apply_fill();
+                }
+            }
             Message::TableFillCancel => self.table.fill = None,
             Message::TableDiscard => self.table.discard(),
             Message::TableSave => {

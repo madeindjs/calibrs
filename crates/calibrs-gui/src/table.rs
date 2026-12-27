@@ -102,6 +102,8 @@ pub enum FillMode {
     Set,
     /// Every occurrence of a text is replaced in each cell.
     Replace,
+    /// Each cell takes a part of the file name, picked by a pattern.
+    FromFile,
 }
 
 /// The state of the "Update for all" dialog.
@@ -115,16 +117,72 @@ pub struct Fill {
     /// replaces it.
     pub find: String,
     pub replace: String,
+    /// The pattern of the `FromFile` mode, see [`FilePattern`].
+    pub pattern: String,
+}
+
+/// A way to change the cells, ready to run on many rows.
+enum Rule<'a> {
+    Set(&'a str),
+    Replace(&'a str, &'a str),
+    Extract(FilePattern),
 }
 
 impl Fill {
-    /// The new value of a cell, `None` when it is left alone.
-    pub fn apply(&self, current: &str) -> Option<String> {
+    /// `None` when the dialog cannot change anything yet (nothing to find, or
+    /// an invalid pattern).
+    fn rule(&self) -> Option<Rule<'_>> {
         match self.mode {
-            FillMode::Set => Some(self.value.clone()),
-            FillMode::Replace if self.find.is_empty() || !current.contains(&self.find) => None,
-            FillMode::Replace => Some(current.replace(&self.find, &self.replace)),
+            FillMode::Set => Some(Rule::Set(&self.value)),
+            FillMode::Replace if self.find.is_empty() => None,
+            FillMode::Replace => Some(Rule::Replace(&self.find, &self.replace)),
+            FillMode::FromFile => FilePattern::new(&self.pattern).map(Rule::Extract),
         }
+    }
+}
+
+impl Rule<'_> {
+    /// The new value of a cell, `None` when it is left alone.
+    fn apply(&self, current: &str, book: &Book) -> Option<String> {
+        match self {
+            Rule::Set(value) => Some((*value).to_owned()),
+            Rule::Replace(find, _) if !current.contains(find) => None,
+            Rule::Replace(find, with) => Some(current.replace(find, with)),
+            Rule::Extract(pattern) => pattern.extract(&file_stem(book)),
+        }
+    }
+}
+
+/// A pattern picking a part of a file name: `{}` marks the part to take, `*`
+/// matches any text, anything else must be found as is. It may match
+/// anywhere in the name (without its extension): `({})` takes `2000` from
+/// `One Piece T01 (2000) [VF]`.
+pub struct FilePattern(regex::Regex);
+
+impl FilePattern {
+    /// `None` unless the pattern has exactly one `{}`.
+    pub fn new(pattern: &str) -> Option<FilePattern> {
+        let parts: Vec<&str> = pattern.split("{}").collect();
+        let [before, after] = parts[..] else {
+            return None;
+        };
+        let literal = |s: &str| {
+            s.split('*')
+                .map(regex::escape)
+                .collect::<Vec<_>>()
+                .join(".*?")
+        };
+        // Shortest part, unless nothing follows it: then take the rest of the name.
+        let part = if after.is_empty() { "(.+)" } else { "(.+?)" };
+        let re = format!("{}{part}{}", literal(before), literal(after));
+        regex::Regex::new(&re).ok().map(FilePattern)
+    }
+
+    /// The part of `name` marked by `{}`, trimmed; `None` when the name does
+    /// not match.
+    pub fn extract(&self, name: &str) -> Option<String> {
+        let part = self.0.captures(name)?.get(1)?.as_str().trim();
+        (!part.is_empty()).then(|| part.to_owned())
     }
 }
 
@@ -133,7 +191,10 @@ impl Fill {
 pub struct FillPreview {
     /// Rows whose value would change.
     pub changed: usize,
-    /// A few of them: the value before and after.
+    /// Rows left alone because they do not match.
+    pub unmatched: usize,
+    /// A few of the changed rows: the value before (the file name when taking
+    /// from it) and after.
     pub examples: Vec<(String, String)>,
 }
 
@@ -319,25 +380,36 @@ impl TableState {
             value,
             find: String::new(),
             replace: String::new(),
+            pattern: String::new(),
         });
     }
 
     /// The rows the "Update for all" dialog would change, with up to `limit`
-    /// examples.
+    /// examples. `None` when it cannot change anything yet.
     pub fn fill_preview(&self, limit: usize) -> Option<FillPreview> {
         let fill = self.fill.as_ref()?;
         let field = fill.column.field()?;
+        let rule = fill.rule()?;
         let mut preview = FillPreview {
             changed: 0,
+            unmatched: 0,
             examples: Vec::new(),
         };
         for book in &self.books {
             let form = self.form(book);
             let before = form.field(field);
-            if let Some(after) = fill.apply(before).filter(|a| a != before) {
-                preview.changed += 1;
-                if preview.examples.len() < limit {
-                    preview.examples.push((before.to_owned(), after));
+            match rule.apply(before, book) {
+                None => preview.unmatched += 1,
+                Some(after) if after == before => {}
+                Some(after) => {
+                    preview.changed += 1;
+                    if preview.examples.len() < limit {
+                        let shown = match fill.mode {
+                            FillMode::FromFile => file_stem(book),
+                            _ => before.to_owned(),
+                        };
+                        preview.examples.push((shown, after));
+                    }
                 }
             }
         }
@@ -349,13 +421,13 @@ impl TableState {
         let Some(fill) = self.fill.take() else {
             return;
         };
-        let Some(field) = fill.column.field() else {
+        let (Some(field), Some(rule)) = (fill.column.field(), fill.rule()) else {
             return;
         };
         let changes: Vec<(Id, String)> = self
             .books
             .iter()
-            .filter_map(|b| fill.apply(self.form(b).field(field)).map(|v| (b.id, v)))
+            .filter_map(|b| rule.apply(self.form(b).field(field), b).map(|v| (b.id, v)))
             .collect();
         for (id, value) in changes {
             self.edit(id, field, value);
@@ -425,6 +497,14 @@ impl TableState {
 pub fn file_name(b: &Book) -> String {
     b.path
         .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// The file name without its extension.
+fn file_stem(b: &Book) -> String {
+    b.path
+        .file_stem()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default()
 }
@@ -653,7 +733,7 @@ mod tests {
         t.open_fill(Column::Title);
         let fill = t.fill.as_mut().unwrap();
         fill.mode = FillMode::Replace;
-        assert_eq!(t.fill_preview(5).unwrap().changed, 0, "nothing to find");
+        assert_eq!(t.fill_preview(5), None, "nothing to find");
 
         let fill = t.fill.as_mut().unwrap();
         fill.find = "Vol.".into();
@@ -693,6 +773,53 @@ mod tests {
         assert_eq!(edits[0].1.authors, ["New A", "New B"]);
         t.edit(2, EditField::Title, "  ".into());
         assert!(t.pending_edits().unwrap_err().contains("2.epub"));
+    }
+
+    #[test]
+    fn file_patterns_pick_a_part_of_the_name() {
+        let name = "Eiichiro Oda - One Piece T01 (2000) [VF]";
+        let take = |p: &str| FilePattern::new(p).and_then(|p| p.extract(name));
+        assert_eq!(take("({})").as_deref(), Some("2000"));
+        assert_eq!(take("[{}]").as_deref(), Some("VF"));
+        assert_eq!(take("{} - ").as_deref(), Some("Eiichiro Oda"));
+        assert_eq!(take("- {} T").as_deref(), Some("One Piece"));
+        assert_eq!(take("T{} (").as_deref(), Some("01"));
+        assert_eq!(take("- * T{} ").as_deref(), Some("01"), "* skips any text");
+        assert_eq!(take("- {}").as_deref(), Some("One Piece T01 (2000) [VF]"));
+        assert_eq!(take("<{}>"), None, "no match");
+        assert_eq!(take("1.{}"), None, "the dot is not a regex");
+        assert!(FilePattern::new("no marker").is_none());
+        assert!(FilePattern::new("{} and {}").is_none());
+    }
+
+    #[test]
+    fn taking_from_the_file_name_leaves_unmatched_rows_alone() {
+        let mut t = TableState::default();
+        let named = |id, name: &str| {
+            let mut b = book(id, "T");
+            b.path = PathBuf::from(format!("/lib/{name}.cbz"));
+            b
+        };
+        t.set_books(vec![
+            named(1, "One Piece T01 (2000) [VF]"),
+            named(2, "One Piece T02 [VF]"),
+            named(3, "One Piece T03 (2001)"),
+        ]);
+        t.open_fill(Column::Published);
+        let fill = t.fill.as_mut().unwrap();
+        fill.mode = FillMode::FromFile;
+        fill.pattern = "no marker".into();
+        assert_eq!(t.fill_preview(5), None, "invalid pattern");
+        t.fill.as_mut().unwrap().pattern = "({})".into();
+        let preview = t.fill_preview(1).unwrap();
+        assert_eq!((preview.changed, preview.unmatched), (2, 1));
+        assert_eq!(
+            preview.examples,
+            [("One Piece T01 (2000) [VF]".to_owned(), "2000".to_owned())]
+        );
+        t.apply_fill();
+        let years: Vec<String> = t.books.iter().map(|b| t.form(b).published).collect();
+        assert_eq!(years, ["2000", "", "2001"]);
     }
 
     #[test]

@@ -200,6 +200,7 @@ pub enum Message {
     TableFillMode(crate::table::FillMode),
     TableFillFind(String),
     TableFillReplace(String),
+    TableFillPattern(String),
     TableFillApply,
     TableFillCancel,
     TableDiscard,
@@ -2151,14 +2152,20 @@ impl App {
                     fill.replace = replace;
                 }
             }
+            Message::TableFillPattern(pattern) => {
+                if let Some(fill) = &mut self.table.fill {
+                    fill.pattern = pattern;
+                }
+            }
             Message::TableFillApply => {
-                // Enter in a find and replace that matches nothing keeps the dialog open.
-                let replace = self
+                // Enter keeps the dialog open while a find and replace or a
+                // pattern changes nothing.
+                let set = self
                     .table
                     .fill
                     .as_ref()
-                    .is_some_and(|f| f.mode == crate::table::FillMode::Replace);
-                if !replace || self.table.fill_preview(0).is_some_and(|p| p.changed > 0) {
+                    .is_some_and(|f| f.mode == crate::table::FillMode::Set);
+                if set || self.table.fill_preview(0).is_some_and(|p| p.changed > 0) {
                     self.table.apply_fill();
                 }
             }

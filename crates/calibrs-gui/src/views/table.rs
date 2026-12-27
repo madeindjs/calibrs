@@ -162,6 +162,7 @@ pub fn fill_overlay<'a>(app: &'a App, content: Element<'a, Message>) -> Element<
     let modes = row![
         mode("Same value", FillMode::Set),
         mode("Find and replace", FillMode::Replace),
+        mode("From file name", FillMode::FromFile),
     ]
     .spacing(4);
     let input = |placeholder, value, id, on_input: fn(String) -> Message| {
@@ -201,11 +202,42 @@ pub fn fill_overlay<'a>(app: &'a App, content: Element<'a, Message>) -> Element<
             ]
             .spacing(8);
             if !fill.find.is_empty() {
-                body = body.push(fill_examples(preview.as_ref(), count));
+                body = body.push(fill_examples(
+                    preview.as_ref(),
+                    count,
+                    fill.mode == FillMode::FromFile,
+                ));
             }
             (
                 "Every occurrence is replaced, matching case. Nothing is written until \
                  you save."
+                    .into(),
+                body.into(),
+            )
+        }
+        FillMode::FromFile => {
+            let mut body = column![input(
+                "Pattern, e.g. ({})",
+                &fill.pattern,
+                FILL_INPUT_ID,
+                Message::TableFillPattern,
+            )]
+            .spacing(8);
+            if !fill.pattern.is_empty() {
+                body = body.push(match &preview {
+                    None => text("The pattern needs exactly one {}")
+                        .size(12)
+                        .color(theme::WARNING)
+                        .into(),
+                    Some(_) => {
+                        fill_examples(preview.as_ref(), count, fill.mode == FillMode::FromFile)
+                    }
+                });
+            }
+            (
+                "{} marks the part of the file name to take and * matches any text: ({}) \
+                 takes 2000 from \"One Piece T01 (2000) [VF]\". Rows that do not match \
+                 are left alone. Nothing is written until you save."
                     .into(),
                 body.into(),
             )
@@ -240,6 +272,7 @@ pub fn fill_overlay<'a>(app: &'a App, content: Element<'a, Message>) -> Element<
             button(text(match fill.mode {
                 FillMode::Set => "Apply".to_owned(),
                 FillMode::Replace => format!("Replace in {changed} row{}", plural(changed)),
+                FillMode::FromFile => format!("Update {changed} row{}", plural(changed)),
             }))
             .on_press_maybe(can_apply.then_some(Message::TableFillApply))
             .padding([8, 22])
@@ -261,12 +294,21 @@ pub fn fill_overlay<'a>(app: &'a App, content: Element<'a, Message>) -> Element<
 }
 
 /// The rows a find and replace would change, as "before → after" lines.
-fn fill_examples<'a>(preview: Option<&FillPreview>, count: usize) -> Element<'a, Message> {
+fn fill_examples<'a>(
+    preview: Option<&FillPreview>,
+    count: usize,
+    from_file: bool,
+) -> Element<'a, Message> {
     let Some(preview) = preview.filter(|p| p.changed > 0) else {
-        return text("No match in the table")
-            .size(12)
-            .color(theme::MUTED)
-            .into();
+        let matched = preview.is_some_and(|p| p.unmatched < count);
+        return text(if matched {
+            "Every matching row already has this value"
+        } else {
+            "No match in the table"
+        })
+        .size(12)
+        .color(theme::MUTED)
+        .into();
     };
     let shown = |s: &str| {
         if s.is_empty() {
@@ -305,6 +347,17 @@ fn fill_examples<'a>(preview: Option<&FillPreview>, count: usize) -> Element<'a,
             ))
             .size(12)
             .color(theme::MUTED),
+        );
+    }
+    if from_file && preview.unmatched > 0 {
+        lines = lines.push(
+            text(format!(
+                "{} row{} do not match and stay as they are",
+                preview.unmatched,
+                if preview.unmatched == 1 { "" } else { "s" }
+            ))
+            .size(12)
+            .color(theme::WARNING),
         );
     }
     container(lines).padding([4, 2]).into()
